@@ -1,6 +1,6 @@
 name: 'Animark Architecture Diff & Lint'
 description: 'Render visual diagram diffs and enforce architecture lint gates on Pull Requests'
-author: 'AniMark'
+author: 'Animark Ops'
 branding:
   icon: 'git-pull-request'
   color: 'orange'

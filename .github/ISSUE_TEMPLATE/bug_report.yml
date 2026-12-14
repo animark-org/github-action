@@ -1,0 +1,47 @@
+name: Bug report
+description: The action fails, reports the wrong result or posts a wrong comment.
+title: '[Bug] '
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Remove API keys, internal host names and confidential diagram content before submitting.
+  - type: input
+    id: version
+    attributes:
+      label: Action version
+      placeholder: v1.0.1 or a commit SHA
+    validations:
+      required: true
+  - type: dropdown
+    id: endpoint
+    attributes:
+      label: Endpoint
+      options:
+        - SaaS (www.animark.org)
+        - Private animark-runner
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: workflow
+    attributes:
+      label: Workflow step
+      render: yaml
+    validations:
+      required: true
+  - type: textarea
+    id: diagram
+    attributes:
+      label: Minimal diagram that reproduces the problem
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Job log
+      render: text

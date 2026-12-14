@@ -421,6 +421,7 @@ function readInputs(io2) {
 // src/mcp-client.ts
 var MAX_DSL_CHARS = 1e5;
 var MAX_BODY_BYTES = 256 * 1024;
+var SSO_REQUIRED_MESSAGE = "Organization enforces SSO. Please sign in via your organization's SAML SSO and generate a new API token.";
 var McpError = class extends Error {
   constructor(kind, message) {
     super(message);
@@ -550,6 +551,7 @@ var McpClient = class {
       const seconds = Number(res.headers.get("retry-after"));
       return { retryable: true, retryAfterMs: seconds > 0 ? seconds * 1e3 : 3e4, error: new McpError("rate-limit", "Rate limited by the AniMark service (HTTP 429).") };
     }
+    if (res.status === 403 && text.includes("SSO_REQUIRED")) return { retryable: false, error: new McpError("auth", SSO_REQUIRED_MESSAGE) };
     if (res.status === 401 || res.status === 403) return { retryable: false, error: new McpError("auth", `The service rejected the request (HTTP ${res.status}). Check api_key.`) };
     if (res.status === 413) return { retryable: false, error: new McpError("too-large", "The service rejected the diagram as too large (HTTP 413).") };
     if (!res.ok) return { retryable: res.status >= 500, error: new McpError("server", `The AniMark service returned HTTP ${res.status}.`) };
