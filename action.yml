@@ -1,0 +1,51 @@
+name: 'Animark Architecture Diff & Lint'
+description: 'Render visual diagram diffs and enforce architecture lint gates on Pull Requests'
+author: 'AniMark'
+branding:
+  icon: 'git-pull-request'
+  color: 'orange'
+
+inputs:
+  github_token:
+    description: 'Token used to read PR files and write the report comment.'
+    required: false
+    default: ${{ github.token }}
+  api_url:
+    description: 'AniMark stateless MCP endpoint (https only).'
+    required: false
+    default: 'https://www.animark.org/api/mcp'
+  api_key:
+    description: 'Optional API key, sent as a Bearer token to api_url (private or higher-quota endpoints).'
+    required: false
+  files:
+    description: 'Comma or newline separated globs of diagram files. Prefix with ! to exclude.'
+    required: false
+    default: '**/*.animark,**/*.amk'
+  fail_on:
+    description: 'error | warning | none'
+    required: false
+    default: 'error'
+  comment_mode:
+    description: 'always | changes_only | off'
+    required: false
+    default: 'always'
+  theme:
+    description: 'light | dark'
+    required: false
+    default: 'light'
+
+outputs:
+  changed_diagrams_count:
+    description: 'Number of diagram files changed by the pull request.'
+  error_count:
+    description: 'Number of error diagnostics in head revisions.'
+  warning_count:
+    description: 'Number of warning diagnostics in head revisions.'
+  gate_passed:
+    description: "'true' or 'false'."
+  preview_dir:
+    description: 'Directory with rendered before/after SVG and PNG files (empty when nothing was rendered).'
+
+runs:
+  using: 'node24'
+  main: 'dist/index.js'
