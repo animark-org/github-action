@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { annotate, info, mask, setOutput, writeJobSummary, type ActionsIo } from "./actions-io";
+import { annotate, info, mask, redact, setOutput, writeJobSummary, type ActionsIo } from "./actions-io";
 import { buildReport, publishComment, type FileReport, type Side } from "./comment";
 import { collectDiagramChanges, parsePullRequestEvent, type DiagramChange } from "./git-diff";
 import { GitHubClient, GitHubError } from "./github";
@@ -86,7 +86,7 @@ export async function run({ io, fetch: fetchImpl, sleep }: Deps): Promise<number
   const reportInput = { files, gate, previewsWritten, truncated, ...(runUrl ? { runUrl } : {}) };
   writeJobSummary(io, buildReport(reportInput, SUMMARY_BUDGET));
   try {
-    const outcome = await publishComment(github, pr.number, buildReport(reportInput), { mode: inputs.commentMode, hasChanges: changes.length > 0 });
+    const outcome = await publishComment(github, pr.number, redact(buildReport(reportInput)), { mode: inputs.commentMode, hasChanges: changes.length > 0 });
     info(io, `Pull request comment: ${outcome}.`);
   } catch (e) {
     if (!(e instanceof GitHubError)) throw e;

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { annotate, info } from "../src/actions-io";
 import { McpClient, MAX_DSL_CHARS } from "../src/mcp-client";
 import { run } from "../src/main";
 import { defaultTool, harness, json, noSleep, rpcReply } from "./helpers";
@@ -47,7 +48,26 @@ describe("McpClient", () => {
   it("explains SSO_REQUIRED on 403 and keeps the api_key hint for other 403s", async () => {
     const validate = (body: unknown) => client(async () => json(body, 403)).validate("flowchart");
     await expect(validate({ code: "SSO_REQUIRED" })).rejects.toMatchObject({ kind: "auth", message: expect.stringContaining("Organization enforces SSO") });
-    await expect(validate({ code: "FORBIDDEN" })).rejects.toMatchObject({ kind: "auth", message: expect.stringContaining("Check api_key") });
+    await expect(validate({ code: "FORBIDDEN" })).rejects.toMatchObject({ kind: "auth", message: expect.stringContaining("ANIMARK_API_KEY") });
+  });
+
+  it("maps 402 and plan codes to a pricing hint without retrying", async () => {
+    const fetchImpl = vi.fn(async () => json({}, 402));
+    await expect(client(fetchImpl).validate("flowchart")).rejects.toMatchObject({ kind: "plan", message: expect.stringContaining("https://www.animark.org/pricing") });
+    for (const [status, code] of [[429, "FREE_PROJECT_LIMIT_REACHED"], [403, "TEAM_SUBSCRIPTION_REQUIRED"]] as const) {
+      const f = vi.fn(async () => json({ code }, status));
+      await expect(client(f).validate("flowchart")).rejects.toMatchObject({ kind: "plan", message: expect.stringContaining("pricing") });
+      expect(f).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("redacts keys and bearer tokens from annotations, summaries and info lines", () => {
+    const lines: string[] = [];
+    const io = { env: {}, write: (l: string) => lines.push(l) };
+    annotate(io, "error", "failed with amk_live_abcdef123456 and Bearer abcdef1234567890");
+    info(io, "key amk_live_abcdef123456");
+    expect(lines.join("\n")).not.toMatch(/abcdef/);
+    expect(lines[0]).toContain("Bearer ***");
   });
 
   it("requires https", () => {

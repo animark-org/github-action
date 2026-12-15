@@ -1,5 +1,6 @@
 // Stateless client for the AniMark MCP endpoint: one tool call = one JSON-RPC `tools/call` POST.
 // Parsing, linting and rendering all happen on the server.
+import { redact } from "./actions-io";
 import type { Theme } from "./inputs";
 
 /** Server limits (src/server/mcp): DSL characters and request body bytes. */
@@ -7,7 +8,14 @@ export const MAX_DSL_CHARS = 100_000;
 export const MAX_BODY_BYTES = 256 * 1024;
 const SSO_REQUIRED_MESSAGE = "Organization enforces SSO. Please sign in via your organization's SAML SSO and generate a new API token.";
 
-export type McpErrorKind = "config" | "too-large" | "timeout" | "network" | "rate-limit" | "auth" | "server" | "bad-response";
+const PRICING_URL = "https://www.animark.org/pricing";
+const KEY_HINT = "Check that the ANIMARK_API_KEY repository secret exists and is passed as `api_key`.";
+const PLAN_MESSAGES: Record<string, string> = {
+  FREE_PROJECT_LIMIT_REACHED: `The free plan project limit has been reached. Upgrade at ${PRICING_URL} or use another API key.`,
+  TEAM_SUBSCRIPTION_REQUIRED: `This API key needs an active team subscription. See ${PRICING_URL}.`,
+};
+
+export type McpErrorKind = "config" | "too-large" | "timeout" | "network" | "rate-limit" | "plan" | "auth" | "server" | "bad-response";
 
 export class McpError extends Error {
   constructor(
@@ -184,7 +192,7 @@ export class McpClient {
   }
 
   private async send(id: number, body: string): Promise<ToolReply | Attempt> {
-    const timeoutMs = this.options.timeoutMs ?? 30_000;
+    const timeoutMs = this.options.timeoutMs ?? 60_000;
     let res: Response;
     let text: string;
     try {
@@ -208,16 +216,20 @@ export class McpClient {
         retryable: true,
         error: timedOut
           ? new McpError("timeout", `The AniMark service did not answer within ${timeoutMs / 1000}s.`)
-          : new McpError("network", `Cannot reach the AniMark service (${e instanceof Error ? e.message : String(e)}).`),
+          : new McpError("network", `Cannot reach the AniMark service (${redact(e instanceof Error ? e.message : String(e))}).`),
       };
     }
+    // plan / quota problems can arrive as 402, 403 or 429; retrying never helps
+    const planCode = Object.keys(PLAN_MESSAGES).find((c) => text.includes(c));
+    if (planCode) return { retryable: false, error: new McpError("plan", PLAN_MESSAGES[planCode] ?? PRICING_URL) };
+    if (res.status === 402) return { retryable: false, error: new McpError("plan", `The service requires a paid plan (HTTP 402). See ${PRICING_URL}.`) };
     if (res.status === 429) {
       const seconds = Number(res.headers.get("retry-after"));
-      return { retryable: true, retryAfterMs: seconds > 0 ? seconds * 1000 : 30_000, error: new McpError("rate-limit", "Rate limited by the AniMark service (HTTP 429).") };
+      return { retryable: true, retryAfterMs: seconds > 0 ? seconds * 1000 : 30_000, error: new McpError("rate-limit", `Rate limited by the AniMark service (HTTP 429). Set api_key (ANIMARK_API_KEY) for a higher quota, see ${PRICING_URL}.`) };
     }
     // the code may arrive as a JSON field, inside a JSON-RPC error or as plain text from a gateway
     if (res.status === 403 && text.includes("SSO_REQUIRED")) return { retryable: false, error: new McpError("auth", SSO_REQUIRED_MESSAGE) };
-    if (res.status === 401 || res.status === 403) return { retryable: false, error: new McpError("auth", `The service rejected the request (HTTP ${res.status}). Check api_key.`) };
+    if (res.status === 401 || res.status === 403) return { retryable: false, error: new McpError("auth", `The service rejected the request (HTTP ${res.status}). ${KEY_HINT}`) };
     if (res.status === 413) return { retryable: false, error: new McpError("too-large", "The service rejected the diagram as too large (HTTP 413).") };
     if (!res.ok) return { retryable: res.status >= 500, error: new McpError("server", `The AniMark service returned HTTP ${res.status}.`) };
 

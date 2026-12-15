@@ -2,14 +2,17 @@
 import { appendFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 var getInput = (io2, name) => (io2.env[`INPUT_${name.replace(/ /g, "_").toUpperCase()}`] ?? "").trim();
+function redact(s) {
+  return s.replace(/\bamk_[A-Za-z0-9_-]{4,}/g, "***").replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer ***");
+}
 var escapeData = (s) => s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
 var escapeProperty = (s) => escapeData(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
 function annotate(io2, level, message, at = {}) {
   const props = [at.file ? `file=${escapeProperty(at.file)}` : "", at.file && at.line ? `line=${at.line}` : ""].filter(Boolean).join(",");
-  io2.write(`::${level}${props ? ` ${props}` : ""}::${escapeData(message)}`);
+  io2.write(`::${level}${props ? ` ${props}` : ""}::${escapeData(redact(message))}`);
 }
 function info(io2, message) {
-  io2.write(message.replace(/[\r\n]+/g, " ").replace(/^::/, ": :"));
+  io2.write(redact(message).replace(/[\r\n]+/g, " ").replace(/^::/, ": :"));
 }
 function mask(io2, secret) {
   if (secret) io2.write(`::add-mask::${escapeData(secret)}`);
@@ -25,7 +28,7 @@ ${delimiter}
 }
 function writeJobSummary(io2, markdown) {
   const file = io2.env.GITHUB_STEP_SUMMARY;
-  if (file) appendFileSync(file, `${markdown}
+  if (file) appendFileSync(file, `${redact(markdown)}
 `, "utf8");
 }
 
@@ -422,6 +425,12 @@ function readInputs(io2) {
 var MAX_DSL_CHARS = 1e5;
 var MAX_BODY_BYTES = 256 * 1024;
 var SSO_REQUIRED_MESSAGE = "Organization enforces SSO. Please sign in via your organization's SAML SSO and generate a new API token.";
+var PRICING_URL = "https://www.animark.org/pricing";
+var KEY_HINT = "Check that the ANIMARK_API_KEY repository secret exists and is passed as `api_key`.";
+var PLAN_MESSAGES = {
+  FREE_PROJECT_LIMIT_REACHED: `The free plan project limit has been reached. Upgrade at ${PRICING_URL} or use another API key.`,
+  TEAM_SUBSCRIPTION_REQUIRED: `This API key needs an active team subscription. See ${PRICING_URL}.`
+};
 var McpError = class extends Error {
   constructor(kind, message) {
     super(message);
@@ -522,7 +531,7 @@ var McpClient = class {
     }
   }
   async send(id, body) {
-    const timeoutMs = this.options.timeoutMs ?? 3e4;
+    const timeoutMs = this.options.timeoutMs ?? 6e4;
     let res;
     let text;
     try {
@@ -544,15 +553,18 @@ var McpClient = class {
       const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
       return {
         retryable: true,
-        error: timedOut ? new McpError("timeout", `The AniMark service did not answer within ${timeoutMs / 1e3}s.`) : new McpError("network", `Cannot reach the AniMark service (${e instanceof Error ? e.message : String(e)}).`)
+        error: timedOut ? new McpError("timeout", `The AniMark service did not answer within ${timeoutMs / 1e3}s.`) : new McpError("network", `Cannot reach the AniMark service (${redact(e instanceof Error ? e.message : String(e))}).`)
       };
     }
+    const planCode = Object.keys(PLAN_MESSAGES).find((c) => text.includes(c));
+    if (planCode) return { retryable: false, error: new McpError("plan", PLAN_MESSAGES[planCode] ?? PRICING_URL) };
+    if (res.status === 402) return { retryable: false, error: new McpError("plan", `The service requires a paid plan (HTTP 402). See ${PRICING_URL}.`) };
     if (res.status === 429) {
       const seconds = Number(res.headers.get("retry-after"));
-      return { retryable: true, retryAfterMs: seconds > 0 ? seconds * 1e3 : 3e4, error: new McpError("rate-limit", "Rate limited by the AniMark service (HTTP 429).") };
+      return { retryable: true, retryAfterMs: seconds > 0 ? seconds * 1e3 : 3e4, error: new McpError("rate-limit", `Rate limited by the AniMark service (HTTP 429). Set api_key (ANIMARK_API_KEY) for a higher quota, see ${PRICING_URL}.`) };
     }
     if (res.status === 403 && text.includes("SSO_REQUIRED")) return { retryable: false, error: new McpError("auth", SSO_REQUIRED_MESSAGE) };
-    if (res.status === 401 || res.status === 403) return { retryable: false, error: new McpError("auth", `The service rejected the request (HTTP ${res.status}). Check api_key.`) };
+    if (res.status === 401 || res.status === 403) return { retryable: false, error: new McpError("auth", `The service rejected the request (HTTP ${res.status}). ${KEY_HINT}`) };
     if (res.status === 413) return { retryable: false, error: new McpError("too-large", "The service rejected the diagram as too large (HTTP 413).") };
     if (!res.ok) return { retryable: res.status >= 500, error: new McpError("server", `The AniMark service returned HTTP ${res.status}.`) };
     const rpc = rpcMessage(text, res.headers.get("content-type") ?? "", id);
@@ -695,7 +707,7 @@ async function run({ io: io2, fetch: fetchImpl, sleep }) {
   const reportInput = { files, gate, previewsWritten, truncated, ...runUrl ? { runUrl } : {} };
   writeJobSummary(io2, buildReport(reportInput, SUMMARY_BUDGET));
   try {
-    const outcome = await publishComment(github, pr.number, buildReport(reportInput), { mode: inputs.commentMode, hasChanges: changes.length > 0 });
+    const outcome = await publishComment(github, pr.number, redact(buildReport(reportInput)), { mode: inputs.commentMode, hasChanges: changes.length > 0 });
     info(io2, `Pull request comment: ${outcome}.`);
   } catch (e) {
     if (!(e instanceof GitHubError)) throw e;
