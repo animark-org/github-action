@@ -15,7 +15,7 @@ inputs:
     required: false
     default: 'https://www.animark.org/api/mcp'
   api_key:
-    description: 'Optional API key, sent as a Bearer token to api_url (private or higher-quota endpoints).'
+    description: 'Token for a private animark-runner, sent as a Bearer token to api_url. The public endpoint ignores it.'
     required: false
   files:
     description: 'Comma or newline separated globs of diagram files. Prefix with ! to exclude.'
@@ -33,6 +33,22 @@ inputs:
     description: 'light | dark'
     required: false
     default: 'light'
+  style:
+    description: 'true | false. Also run the visual-spec style rules (findings are info). Needs AniMark MCP 2.1.0 or a newer backend; on an older one the diagrams are reported as not checked.'
+    required: false
+    default: 'false'
+  previews:
+    description: 'true | false. false renders no before/after previews (no render_diagram requests, preview_dir stays empty), which saves requests on the rate limited public endpoint.'
+    required: false
+    default: 'true'
+  locale:
+    description: 'en | zh-CN. Language of the text inside rendered previews. Sent only when set; the server default is en.'
+    required: false
+    default: 'en'
+  on_service_error:
+    description: 'fail | pass. With pass, diagrams that could not be checked because the service was unavailable, timed out or rate limited do not fail the gate (they are reported prominently). Errors in the diagram itself always follow fail_on.'
+    required: false
+    default: 'fail'
 
 outputs:
   changed_diagrams_count:
@@ -41,10 +57,14 @@ outputs:
     description: 'Number of error diagnostics in head revisions.'
   warning_count:
     description: 'Number of warning diagnostics in head revisions.'
+  info_count:
+    description: 'Number of info diagnostics in head revisions (never counted by fail_on).'
+  unchecked_count:
+    description: 'Number of diagrams that could not be (fully) checked.'
   gate_passed:
     description: "'true' or 'false'."
   preview_dir:
-    description: 'Directory with rendered before/after SVG and PNG files (empty when nothing was rendered).'
+    description: 'Directory with rendered before/after SVG and PNG files (empty when nothing was rendered, e.g. with previews: false).'
 
 runs:
   using: 'node24'

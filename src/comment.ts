@@ -6,7 +6,7 @@ import type { DiagramChange } from "./git-diff";
 import type { GitHubClient } from "./github";
 import type { CommentMode } from "./inputs";
 import type { CheckResult, Diagnostic, GateSummary } from "./linter";
-import type { RenderResult } from "./mcp-client";
+import { RATE_LIMIT_HINT, type RenderResult } from "./mcp-client";
 
 export const COMMENT_MARKER = "<!-- animark-pr-diagram-diff -->";
 /** GitHub rejects comment bodies above 65,536 characters. */
@@ -16,6 +16,7 @@ export interface Side {
   render?: RenderResult;
   /** Why there is no preview. */
   renderError?: string;
+  renderErrorKind?: string;
 }
 
 export interface FileReport {
@@ -31,6 +32,10 @@ export interface ReportInput {
   runUrl?: string;
   previewsWritten?: boolean;
   truncated?: boolean;
+  /** Findings that did not fit the annotation limit and are only listed here. */
+  hiddenAnnotations?: number;
+  /** `previews: false`: no render was requested, so the table has no Before / After row. */
+  previewsDisabled?: boolean;
 }
 
 /** Text from the pull request: no HTML, table breaks, links or @mentions. */
@@ -43,6 +48,16 @@ const esc = (s: string): string =>
     .replace(/[\\`*_[\]|~]/g, "\\$&")
     .replace(/@/g, "@​");
 
+const SAFE_URL = /^https:\/\/[^\s()<>|]+$/;
+
+/** The fix text, then a link to the rule page when the server gave a safe one. */
+function fixCell(d: Diagnostic): string {
+  const parts: string[] = [];
+  if (d.remediation) parts.push(esc(d.remediation));
+  if (d.docs && SAFE_URL.test(d.docs)) parts.push(`[docs](${d.docs})`);
+  return parts.length ? parts.join(" ") : "—";
+}
+
 const code = (s: string): string => `<code>${esc(s)}</code>`;
 const STATUS = { added: "Added", modified: "Modified", deleted: "Deleted", renamed: "Renamed" } as const;
 const ICON = { error: "🔴 error", warning: "🟡 warning", info: "🔵 info" } as const;
@@ -53,7 +68,7 @@ function diagnosticsTable(diagnostics: readonly Diagnostic[], limit: number): st
   const sorted = [...diagnostics].sort((a, b) => ORDER[a.severity] - ORDER[b.severity] || (a.line ?? 0) - (b.line ?? 0));
   const rows = sorted
     .slice(0, limit)
-    .map((d) => `| ${d.ruleId.replace(/[^A-Za-z0-9_.-]/g, "")} | ${ICON[d.severity]} | ${d.line ?? "—"} | ${esc(d.message)} | ${d.remediation ? esc(d.remediation) : "—"} |`);
+    .map((d) => `| ${d.ruleId.replace(/[^A-Za-z0-9_.-]/g, "")} | ${ICON[d.severity]} | ${d.line ?? "—"} | ${esc(d.message)} | ${fixCell(d)} |`);
   const omitted = sorted.length - rows.length;
   return [
     "| Rule | Severity | Line | Problem | Suggested fix |",
@@ -89,7 +104,7 @@ export function changeSummary(change: DiagramChange): string {
   return `+${d.added} / −${d.removed} lines (${d.beforeLines} → ${d.afterLines}), connections +${d.connectionsAdded} / −${d.connectionsRemoved}`;
 }
 
-function visualBlock(f: FileReport): string {
+function visualBlock(f: FileReport, previews = true): string {
   const { change } = f;
   if (change.loadError) return "";
   const { patch } = diffDsl(change.before, change.after);
@@ -98,10 +113,9 @@ function visualBlock(f: FileReport): string {
   return [
     "<details><summary>Visual Diagram Diff</summary>",
     "",
-    "| Before | After |",
-    "|---|---|",
-    `| ${previewCell(f.before, change.status !== "added", "New file")} | ${previewCell(f.after, change.status !== "deleted", "Deleted")} |`,
-    "",
+    ...(previews
+      ? ["| Before | After |", "|---|---|", `| ${previewCell(f.before, change.status !== "added", "New file")} | ${previewCell(f.after, change.status !== "deleted", "Deleted")} |`, ""]
+      : []),
     changeSummary(change),
     "",
     ...(patch ? [`${fence}diff`, patch, fence, ""] : []),
@@ -111,6 +125,9 @@ function visualBlock(f: FileReport): string {
 
 const summaryBlock = (f: FileReport): string => (f.change.loadError ? "" : `_Structural changes:_ ${changeSummary(f.change)} _(preview omitted to fit the comment size limit)_`);
 
+const isRateLimited = (files: readonly FileReport[]): boolean =>
+  files.some((f) => f.check.uncheckedKind === "rate-limit" || f.before.renderErrorKind === "rate-limit" || f.after.renderErrorKind === "rate-limit");
+
 function header(input: ReportInput): string {
   const { gate, files } = input;
   const out = [
@@ -119,9 +136,14 @@ function header(input: ReportInput): string {
     "",
     "| Gate | Changed diagrams | Errors | Warnings |",
     "|---|---|---|---|",
-    `| ${gate.gatePassed ? "✅ **Passed**" : "⛔ **Blocked**"} | ${files.length} | ${gate.errorCount} | ${gate.warningCount} |`,
+    `| ${gate.gatePassed ? "✅ **Passed**" : "⛔ **Blocked**"}${gate.gatePassed && gate.uncheckedCount > 0 ? ` (⚠️ ${gate.uncheckedCount} not checked)` : ""} | ${files.length} | ${gate.errorCount} | ${gate.warningCount} |`,
   ];
-  if (gate.uncheckedCount > 0) out.push("", `> ⚠️ ${gate.uncheckedCount} diagram(s) could not be checked. Re-run the job once the service is reachable.`);
+  if (gate.uncheckedCount > 0) {
+    const ignored = gate.uncheckedIgnored > 0 ? ` ${gate.uncheckedIgnored} of them do not fail the gate because \`on_service_error: pass\` is set.` : "";
+    out.push("", `> ⚠️ **${gate.uncheckedCount} diagram(s) were not checked.**${ignored} Re-run the job once the service is reachable.`);
+  }
+  if (isRateLimited(files)) out.push("", `> ⏱️ ${RATE_LIMIT_HINT}`);
+  if (input.hiddenAnnotations) out.push("", `> ℹ️ ${input.hiddenAnnotations} more finding(s) are not shown as annotations because GitHub limits them per step. They are all listed in this report.`);
   if (input.truncated) out.push("", "> ⚠️ This pull request changes more files than GitHub lists (3,000); some diagrams were not examined.");
   if (files.length === 0) out.push("", "No diagram files changed in this pull request.");
   if (input.previewsWritten && input.runUrl) out.push("", `Rendered SVG / PNG files can be uploaded as artifacts of [this run](${input.runUrl}).`);
@@ -135,7 +157,7 @@ function header(input: ReportInput): string {
 export function buildReport(input: ReportInput, budget: number = COMMENT_BUDGET): string {
   const top = header(input);
   const heads = input.files.map((f) => sectionHead(f, Infinity));
-  const visuals = input.files.map(visualBlock);
+  const visuals = input.files.map((f) => visualBlock(f, !input.previewsDisabled));
   const assemble = (h: string[], v: string[]): string => [top, ...h.map((head, i) => [head, v[i]].filter(Boolean).join("\n\n"))].join("\n\n");
 
   let body = assemble(heads, visuals);

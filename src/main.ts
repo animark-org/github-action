@@ -6,8 +6,8 @@ import { buildReport, publishComment, type FileReport, type Side } from "./comme
 import { collectDiagramChanges, parsePullRequestEvent, type DiagramChange } from "./git-diff";
 import { GitHubClient, GitHubError } from "./github";
 import { createFileMatcher } from "./glob";
-import { readInputs, type Theme } from "./inputs";
-import { checkDiagram, emitAnnotations, evaluateGate, type CheckResult } from "./linter";
+import { readInputs, type Locale, type Theme } from "./inputs";
+import { checkDiagram, collectAnnotations, emitAnnotations, evaluateGate, planAnnotations, type CheckResult } from "./linter";
 import { McpClient, McpError } from "./mcp-client";
 import { writePreview } from "./previews";
 
@@ -20,21 +20,23 @@ export interface Deps {
 /** Job summaries are capped at 1 MiB. */
 const SUMMARY_BUDGET = 900_000;
 
-function setOutputs(io: ActionsIo, o: { changed: number; errors: number; warnings: number; passed: boolean; previewDir: string }): void {
+function setOutputs(io: ActionsIo, o: { changed: number; errors: number; warnings: number; infos: number; unchecked: number; passed: boolean; previewDir: string }): void {
   setOutput(io, "changed_diagrams_count", String(o.changed));
   setOutput(io, "error_count", String(o.errors));
   setOutput(io, "warning_count", String(o.warnings));
+  setOutput(io, "info_count", String(o.infos));
+  setOutput(io, "unchecked_count", String(o.unchecked));
   setOutput(io, "gate_passed", String(o.passed));
   setOutput(io, "preview_dir", o.previewDir);
 }
 
-async function renderSide(client: McpClient, dsl: string, theme: Theme): Promise<Side> {
+async function renderSide(client: McpClient, dsl: string, theme: Theme, locale?: Locale): Promise<Side> {
   try {
-    return { render: await client.render(dsl, theme) };
+    return { render: await client.render(dsl, theme, locale) };
   } catch (e) {
     // Previews are optional: a failure here never changes the gate.
     if (!(e instanceof McpError)) throw e;
-    return { renderError: e.message };
+    return { renderError: e.message, renderErrorKind: e.kind };
   }
 }
 
@@ -47,7 +49,7 @@ export async function run({ io, fetch: fetchImpl, sleep }: Deps): Promise<number
   const pr = parsePullRequestEvent(io.env.GITHUB_EVENT_NAME, eventPath ? JSON.parse(readFileSync(eventPath, "utf8")) : null);
   if (!pr) {
     annotate(io, "notice", "AniMark only checks pull_request and pull_request_target events; nothing to do.");
-    setOutputs(io, { changed: 0, errors: 0, warnings: 0, passed: true, previewDir: "" });
+    setOutputs(io, { changed: 0, errors: 0, warnings: 0, infos: 0, unchecked: 0, passed: true, previewDir: "" });
     return 0;
   }
   const repo = io.env.GITHUB_REPOSITORY;
@@ -62,29 +64,38 @@ export async function run({ io, fetch: fetchImpl, sleep }: Deps): Promise<number
   let previewsWritten = false;
   const files: FileReport[] = [];
   for (const change of changes) {
-    const check = await checkDiagram(client, change);
-    emitAnnotations(io, change.path, check);
+    const check = await checkDiagram(client, change, { style: inputs.style });
     const report: FileReport = { change, check, before: {}, after: {} };
-    for (const side of renderableSides(change, check)) {
-      report[side] = await renderSide(client, change[side], inputs.theme);
+    // previews: false spends no render requests at all.
+    const sides = inputs.previews ? renderableSides(change, check) : [];
+    for (const side of sides) {
+      // A rename without edits has one picture, not two.
+      const twin = side === "after" && sides.includes("before") && change.before === change.after;
+      report[side] = twin ? report.before : await renderSide(client, change[side], inputs.theme, inputs.locale);
       const render = report[side].render;
       if (render && writePreview(previewDir, change.path, side, render)) previewsWritten = true;
     }
     files.push(report);
   }
+  if (client.localeIgnored) info(io, "The backend does not support `locale`; previews use its default language.");
 
-  const gate = evaluateGate(files.map((f) => f.check), inputs.failOn, truncated);
+  const gate = evaluateGate(files.map((f) => f.check), inputs.failOn, truncated, inputs.onServiceError);
+  // Reserve one error slot for the verdict below and one warning slot for a failed comment.
+  const plan = planAnnotations(files.flatMap((f) => collectAnnotations(f.change.path, f.check)), { error: gate.gatePassed ? 0 : 1, warning: 1 });
   setOutputs(io, {
     changed: changes.length,
     errors: gate.errorCount,
     warnings: gate.warningCount,
+    infos: gate.infoCount,
+    unchecked: gate.uncheckedCount,
     passed: gate.gatePassed,
     previewDir: previewsWritten ? previewDir : "",
   });
 
   const runUrl = io.env.GITHUB_SERVER_URL && io.env.GITHUB_RUN_ID ? `${io.env.GITHUB_SERVER_URL}/${repo}/actions/runs/${io.env.GITHUB_RUN_ID}` : undefined;
-  const reportInput = { files, gate, previewsWritten, truncated, ...(runUrl ? { runUrl } : {}) };
+  const reportInput = { files, gate, previewsWritten, truncated, previewsDisabled: !inputs.previews, hiddenAnnotations: plan.hidden, ...(runUrl ? { runUrl } : {}) };
   writeJobSummary(io, buildReport(reportInput, SUMMARY_BUDGET));
+  emitAnnotations(io, plan.emit);
   try {
     const outcome = await publishComment(github, pr.number, redact(buildReport(reportInput)), { mode: inputs.commentMode, hasChanges: changes.length > 0 });
     info(io, `Pull request comment: ${outcome}.`);
@@ -101,7 +112,8 @@ export async function run({ io, fetch: fetchImpl, sleep }: Deps): Promise<number
 
 /** Skip renders that cannot succeed, to stay within the service rate limit. */
 function renderableSides(change: DiagramChange, check: CheckResult): ("before" | "after")[] {
-  if (change.loadError || check.unchecked !== undefined) return [];
+  // A style-only gap leaves the diagram itself checked and renderable.
+  if (change.loadError || (check.unchecked !== undefined && check.uncheckedKind !== "style-unsupported")) return [];
   const sides: ("before" | "after")[] = [];
   if (change.status !== "added") sides.push("before");
   if (change.status !== "deleted" && !check.invalid) sides.push("after");

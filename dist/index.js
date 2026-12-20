@@ -93,10 +93,232 @@ function diffDsl(before, after) {
   };
 }
 
+// src/mcp-client.ts
+var MAX_DSL_CHARS = 1e5;
+var MAX_BODY_BYTES = 256 * 1024;
+var SSO_REQUIRED_MESSAGE = "Organization enforces SSO. Please sign in via your organization's SAML SSO and generate a new API token.";
+var PRICING_URL = "https://www.animark.org/pricing";
+var KEY_HINT = "Check that the ANIMARK_API_KEY repository secret exists and is passed as `api_key`.";
+var PLAN_MESSAGES = {
+  FREE_PROJECT_LIMIT_REACHED: `The free plan project limit has been reached. Upgrade at ${PRICING_URL} or use another API key.`,
+  TEAM_SUBSCRIPTION_REQUIRED: `This API key needs an active team subscription. See ${PRICING_URL}.`
+};
+var RATE_LIMIT_HINT = "The public AniMark endpoint limits requests per IP address and ignores api_key, and GitHub-hosted runners share IP addresses. Change fewer diagrams per pull request, set on_service_error: pass, or run a private animark-runner (api_url, self-hosted runner).";
+var RATE_LIMIT_MESSAGE = `Rate limited by the AniMark service (HTTP 429). ${RATE_LIMIT_HINT}`;
+var McpError = class extends Error {
+  constructor(kind, message) {
+    super(message);
+    this.kind = kind;
+    this.name = "McpError";
+  }
+};
+var BACKOFF_BASE_MS = 1e3;
+var MAX_WAIT_MS = 65e3;
+function normalizeApiUrl(raw) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new McpError("config", "api_url is not a valid URL.");
+  }
+  const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) throw new McpError("config", "api_url must use https.");
+  if (url.username || url.password || url.search || url.hash) throw new McpError("config", "api_url must not contain credentials, a query string or a fragment.");
+  return url.toString().replace(/\/+$/, "");
+}
+function parseJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+function rpcMessage(text, contentType, id) {
+  if (!contentType.includes("text/event-stream")) return parseJson(text);
+  for (const event of text.split(/\r?\n\r?\n/)) {
+    const data = event.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("\n");
+    const message = parseJson(data);
+    if (message?.id === id) return message;
+  }
+  return null;
+}
+var SEVERITIES = ["error", "warning", "info"];
+function issues(v) {
+  if (!Array.isArray(v)) return [];
+  return v.filter((i) => typeof i?.message === "string").map((i) => ({
+    message: i.message,
+    ...typeof i.line === "number" ? { line: i.line } : {},
+    ...typeof i.column === "number" ? { column: i.column } : {},
+    ...typeof i.code === "string" ? { code: i.code } : {},
+    ...typeof i.severity === "string" && SEVERITIES.includes(i.severity) ? { severity: i.severity } : {},
+    ...typeof i.fix === "string" && i.fix ? { fix: i.fix } : {},
+    ...typeof i.docs === "string" && i.docs ? { docs: i.docs } : {}
+  }));
+}
+var McpClient = class {
+  constructor(options) {
+    this.options = options;
+    this.nextId = 1;
+    /** After one call exhausts its retries, later calls try once so an outage cannot stall the job for hours. */
+    this.degraded = false;
+    this.localeRejected = false;
+    this.url = normalizeApiUrl(options.apiUrl);
+  }
+  /** True once a backend refused `locale`: previews then use the backend's default language. */
+  get localeIgnored() {
+    return this.localeRejected;
+  }
+  /** One `tools/list` per run, shared by every file (a failure is shared too). */
+  capabilities() {
+    this.capabilitiesPromise ??= this.probe();
+    return this.capabilitiesPromise;
+  }
+  async probe() {
+    let result;
+    try {
+      result = await this.request("tools/list", {});
+    } catch (e) {
+      if (e instanceof McpError && e.kind === "rejected") return { style: false };
+      throw e;
+    }
+    const tools = Array.isArray(result.tools) ? result.tools : [];
+    const validate = tools.find((t) => t?.name === "validate_dsl");
+    return { style: validate?.inputSchema?.properties?.style?.type === "boolean" };
+  }
+  async validate(dsl, style = false) {
+    const { data } = await this.call("validate_dsl", { dsl, ...style ? { style: true } : {} });
+    if (typeof data.valid !== "boolean") throw new McpError("bad-response", "The service returned no validation verdict.");
+    return {
+      valid: data.valid,
+      ...typeof data.diagramType === "string" ? { diagramType: data.diagramType } : {},
+      errors: issues(data.errors),
+      warnings: issues(data.warnings)
+    };
+  }
+  async lint(dsl) {
+    const { data } = await this.call("lint_architecture", { dsl });
+    if (!Array.isArray(data.diagnostics)) throw new McpError("bad-response", "The service returned no lint diagnostics.");
+    return {
+      diagnostics: data.diagnostics,
+      suppressedCount: typeof data.suppressedCount === "number" ? data.suppressedCount : 0,
+      notices: Array.isArray(data.notices) ? data.notices : []
+    };
+  }
+  async render(dsl, theme, locale) {
+    const sendLocale = locale !== void 0 && !this.localeRejected;
+    try {
+      return await this.renderCall(dsl, theme, sendLocale ? locale : void 0);
+    } catch (e) {
+      if (!sendLocale || !(e instanceof McpError) || e.kind !== "rejected") throw e;
+    }
+    this.localeRejected = true;
+    try {
+      return await this.renderCall(dsl, theme);
+    } catch (e) {
+      this.localeRejected = false;
+      throw e;
+    }
+  }
+  async renderCall(dsl, theme, locale) {
+    const { data, content } = await this.call("render_diagram", { dsl, theme, ...locale ? { locale } : {} });
+    const png = content.find((c) => c.type === "image")?.data;
+    return {
+      valid: data.valid === true,
+      ...typeof data.diagramType === "string" ? { diagramType: data.diagramType } : {},
+      ...typeof data.svg === "string" && data.svg.startsWith("<svg") ? { svg: data.svg } : {},
+      ...png ? { png } : {},
+      ...typeof data.studioUrl === "string" && /^https:\/\/[^\s()<>|]+$/.test(data.studioUrl) ? { studioUrl: data.studioUrl } : {},
+      ...typeof data.width === "number" ? { width: data.width } : {},
+      ...typeof data.height === "number" ? { height: data.height } : {}
+    };
+  }
+  async call(tool, args) {
+    if (args.dsl.length > MAX_DSL_CHARS) throw new McpError("too-large", `The diagram exceeds ${MAX_DSL_CHARS} characters.`);
+    const result = await this.request("tools/call", { name: tool, arguments: args });
+    const data = result.structuredContent;
+    if (!data || typeof data !== "object") throw new McpError("bad-response", "The endpoint did not return an MCP tool result.");
+    if (result.isError) throw new McpError("server", "The AniMark service could not process the diagram.");
+    return { data, content: Array.isArray(result.content) ? result.content : [] };
+  }
+  async request(method, params) {
+    const id = this.nextId++;
+    const body = JSON.stringify({ jsonrpc: "2.0", id, method, params });
+    if (Buffer.byteLength(body, "utf8") > MAX_BODY_BYTES) throw new McpError("too-large", `The request exceeds ${MAX_BODY_BYTES / 1024} KiB.`);
+    const attempts = this.degraded ? 1 : this.options.maxAttempts ?? 4;
+    for (let attempt = 1; ; attempt++) {
+      const outcome = await this.send(id, body);
+      if ("result" in outcome) {
+        this.degraded = false;
+        return outcome.result;
+      }
+      if (!outcome.retryable) throw outcome.error;
+      if (attempt >= attempts) {
+        this.degraded = true;
+        throw outcome.error;
+      }
+      const backoff = BACKOFF_BASE_MS * 2 ** (attempt - 1);
+      await this.options.sleep(Math.min(MAX_WAIT_MS, Math.max(backoff, outcome.retryAfterMs ?? 0)));
+    }
+  }
+  async send(id, body) {
+    const timeoutMs = this.options.timeoutMs ?? 6e4;
+    let res;
+    let text;
+    try {
+      res = await this.options.fetch(this.url, {
+        method: "POST",
+        // A redirect must not carry the Authorization header elsewhere.
+        redirect: "error",
+        headers: {
+          Accept: "application/json, text/event-stream",
+          "Content-Type": "application/json",
+          "User-Agent": "animark-github-action",
+          ...this.options.apiKey ? { Authorization: `Bearer ${this.options.apiKey}` } : {}
+        },
+        body,
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      text = await res.text();
+    } catch (e) {
+      const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
+      return {
+        retryable: true,
+        error: timedOut ? new McpError("timeout", `The AniMark service did not answer within ${timeoutMs / 1e3}s.`) : new McpError("network", `Cannot reach the AniMark service (${redact(e instanceof Error ? e.message : String(e))}).`)
+      };
+    }
+    const planCode = Object.keys(PLAN_MESSAGES).find((c) => text.includes(c));
+    if (planCode) return { retryable: false, error: new McpError("plan", PLAN_MESSAGES[planCode] ?? PRICING_URL) };
+    if (res.status === 402) return { retryable: false, error: new McpError("plan", `The service requires a paid plan (HTTP 402). See ${PRICING_URL}.`) };
+    if (res.status === 429) {
+      const seconds = Number(res.headers.get("retry-after"));
+      return { retryable: true, retryAfterMs: seconds > 0 ? seconds * 1e3 : 3e4, error: new McpError("rate-limit", RATE_LIMIT_MESSAGE) };
+    }
+    if (res.status === 403 && text.includes("SSO_REQUIRED")) return { retryable: false, error: new McpError("auth", SSO_REQUIRED_MESSAGE) };
+    if (res.status === 401 || res.status === 403) return { retryable: false, error: new McpError("auth", `The service rejected the request (HTTP ${res.status}). ${KEY_HINT}`) };
+    if (res.status === 413) return { retryable: false, error: new McpError("too-large", "The service rejected the diagram as too large (HTTP 413).") };
+    if (res.status === 400 || res.status === 422) return { retryable: false, error: new McpError("rejected", `The AniMark service rejected the request (HTTP ${res.status}).`) };
+    if (!res.ok) return { retryable: res.status >= 500, error: new McpError("server", `The AniMark service returned HTTP ${res.status}.`) };
+    const rpc = rpcMessage(text, res.headers.get("content-type") ?? "", id);
+    if (rpc?.error) {
+      const kind = rpc.error.code === -32601 || rpc.error.code === -32602 ? "rejected" : "server";
+      return { retryable: false, error: new McpError(kind, `The AniMark service reported: ${rpc.error.message ?? "unknown error"}`) };
+    }
+    if (!rpc?.result || typeof rpc.result !== "object") return { retryable: false, error: new McpError("bad-response", "The endpoint did not return an MCP tool result.") };
+    return { result: rpc.result };
+  }
+};
+
 // src/comment.ts
 var COMMENT_MARKER = "<!-- animark-pr-diagram-diff -->";
 var COMMENT_BUDGET = 58e3;
 var esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\r?\n/g, " ").replace(/[\\`*_[\]|~]/g, "\\$&").replace(/@/g, "@\u200B");
+var SAFE_URL = /^https:\/\/[^\s()<>|]+$/;
+function fixCell(d) {
+  const parts = [];
+  if (d.remediation) parts.push(esc(d.remediation));
+  if (d.docs && SAFE_URL.test(d.docs)) parts.push(`[docs](${d.docs})`);
+  return parts.length ? parts.join(" ") : "\u2014";
+}
 var code = (s) => `<code>${esc(s)}</code>`;
 var STATUS = { added: "Added", modified: "Modified", deleted: "Deleted", renamed: "Renamed" };
 var ICON = { error: "\u{1F534} error", warning: "\u{1F7E1} warning", info: "\u{1F535} info" };
@@ -104,7 +326,7 @@ var ORDER = { error: 0, warning: 1, info: 2 };
 function diagnosticsTable(diagnostics, limit) {
   if (diagnostics.length === 0) return "";
   const sorted = [...diagnostics].sort((a, b) => ORDER[a.severity] - ORDER[b.severity] || (a.line ?? 0) - (b.line ?? 0));
-  const rows = sorted.slice(0, limit).map((d) => `| ${d.ruleId.replace(/[^A-Za-z0-9_.-]/g, "")} | ${ICON[d.severity]} | ${d.line ?? "\u2014"} | ${esc(d.message)} | ${d.remediation ? esc(d.remediation) : "\u2014"} |`);
+  const rows = sorted.slice(0, limit).map((d) => `| ${d.ruleId.replace(/[^A-Za-z0-9_.-]/g, "")} | ${ICON[d.severity]} | ${d.line ?? "\u2014"} | ${esc(d.message)} | ${fixCell(d)} |`);
   const omitted = sorted.length - rows.length;
   return [
     "| Rule | Severity | Line | Problem | Suggested fix |",
@@ -136,7 +358,7 @@ function changeSummary(change) {
   const d = diffDsl(change.before, change.after);
   return `+${d.added} / \u2212${d.removed} lines (${d.beforeLines} \u2192 ${d.afterLines}), connections +${d.connectionsAdded} / \u2212${d.connectionsRemoved}`;
 }
-function visualBlock(f) {
+function visualBlock(f, previews = true) {
   const { change } = f;
   if (change.loadError) return "";
   const { patch } = diffDsl(change.before, change.after);
@@ -144,10 +366,7 @@ function visualBlock(f) {
   return [
     "<details><summary>Visual Diagram Diff</summary>",
     "",
-    "| Before | After |",
-    "|---|---|",
-    `| ${previewCell(f.before, change.status !== "added", "New file")} | ${previewCell(f.after, change.status !== "deleted", "Deleted")} |`,
-    "",
+    ...previews ? ["| Before | After |", "|---|---|", `| ${previewCell(f.before, change.status !== "added", "New file")} | ${previewCell(f.after, change.status !== "deleted", "Deleted")} |`, ""] : [],
     changeSummary(change),
     "",
     ...patch ? [`${fence}diff`, patch, fence, ""] : [],
@@ -155,6 +374,7 @@ function visualBlock(f) {
   ].join("\n");
 }
 var summaryBlock = (f) => f.change.loadError ? "" : `_Structural changes:_ ${changeSummary(f.change)} _(preview omitted to fit the comment size limit)_`;
+var isRateLimited = (files) => files.some((f) => f.check.uncheckedKind === "rate-limit" || f.before.renderErrorKind === "rate-limit" || f.after.renderErrorKind === "rate-limit");
 function header(input) {
   const { gate, files } = input;
   const out = [
@@ -163,9 +383,14 @@ function header(input) {
     "",
     "| Gate | Changed diagrams | Errors | Warnings |",
     "|---|---|---|---|",
-    `| ${gate.gatePassed ? "\u2705 **Passed**" : "\u26D4 **Blocked**"} | ${files.length} | ${gate.errorCount} | ${gate.warningCount} |`
+    `| ${gate.gatePassed ? "\u2705 **Passed**" : "\u26D4 **Blocked**"}${gate.gatePassed && gate.uncheckedCount > 0 ? ` (\u26A0\uFE0F ${gate.uncheckedCount} not checked)` : ""} | ${files.length} | ${gate.errorCount} | ${gate.warningCount} |`
   ];
-  if (gate.uncheckedCount > 0) out.push("", `> \u26A0\uFE0F ${gate.uncheckedCount} diagram(s) could not be checked. Re-run the job once the service is reachable.`);
+  if (gate.uncheckedCount > 0) {
+    const ignored = gate.uncheckedIgnored > 0 ? ` ${gate.uncheckedIgnored} of them do not fail the gate because \`on_service_error: pass\` is set.` : "";
+    out.push("", `> \u26A0\uFE0F **${gate.uncheckedCount} diagram(s) were not checked.**${ignored} Re-run the job once the service is reachable.`);
+  }
+  if (isRateLimited(files)) out.push("", `> \u23F1\uFE0F ${RATE_LIMIT_HINT}`);
+  if (input.hiddenAnnotations) out.push("", `> \u2139\uFE0F ${input.hiddenAnnotations} more finding(s) are not shown as annotations because GitHub limits them per step. They are all listed in this report.`);
   if (input.truncated) out.push("", "> \u26A0\uFE0F This pull request changes more files than GitHub lists (3,000); some diagrams were not examined.");
   if (files.length === 0) out.push("", "No diagram files changed in this pull request.");
   if (input.previewsWritten && input.runUrl) out.push("", `Rendered SVG / PNG files can be uploaded as artifacts of [this run](${input.runUrl}).`);
@@ -174,7 +399,7 @@ function header(input) {
 function buildReport(input, budget = COMMENT_BUDGET) {
   const top = header(input);
   const heads = input.files.map((f) => sectionHead(f, Infinity));
-  const visuals = input.files.map(visualBlock);
+  const visuals = input.files.map((f) => visualBlock(f, !input.previewsDisabled));
   const assemble = (h, v) => [top, ...h.map((head, i) => [head, v[i]].filter(Boolean).join("\n\n"))].join("\n\n");
   let body = assemble(heads, visuals);
   if (body.length <= budget) return body;
@@ -404,12 +629,13 @@ var DEFAULT_API_URL = "https://www.animark.org/api/mcp";
 var DEFAULT_FILES = "**/*.animark,**/*.amk";
 function choice(name, value, allowed, fallback) {
   if (!value) return fallback;
-  const found = allowed.find((a) => a === value.toLowerCase());
+  const found = allowed.find((a) => a.toLowerCase() === value.toLowerCase());
   if (!found) throw new Error(`Invalid input ${name}: expected one of ${allowed.join(" | ")}`);
   return found;
 }
 function readInputs(io2) {
   const apiKey = getInput(io2, "api_key");
+  const locale = choice("locale", getInput(io2, "locale"), ["en", "zh-CN"], "");
   return {
     githubToken: getInput(io2, "github_token"),
     apiUrl: getInput(io2, "api_url") || DEFAULT_API_URL,
@@ -417,178 +643,42 @@ function readInputs(io2) {
     files: getInput(io2, "files") || DEFAULT_FILES,
     failOn: choice("fail_on", getInput(io2, "fail_on"), ["error", "warning", "none"], "error"),
     commentMode: choice("comment_mode", getInput(io2, "comment_mode"), ["always", "changes_only", "off"], "always"),
-    theme: choice("theme", getInput(io2, "theme"), ["light", "dark"], "light")
+    theme: choice("theme", getInput(io2, "theme"), ["light", "dark"], "light"),
+    style: choice("style", getInput(io2, "style"), ["true", "false"], "false") === "true",
+    previews: choice("previews", getInput(io2, "previews"), ["true", "false"], "true") === "true",
+    ...locale ? { locale } : {},
+    onServiceError: choice("on_service_error", getInput(io2, "on_service_error"), ["fail", "pass"], "fail")
   };
 }
 
-// src/mcp-client.ts
-var MAX_DSL_CHARS = 1e5;
-var MAX_BODY_BYTES = 256 * 1024;
-var SSO_REQUIRED_MESSAGE = "Organization enforces SSO. Please sign in via your organization's SAML SSO and generate a new API token.";
-var PRICING_URL = "https://www.animark.org/pricing";
-var KEY_HINT = "Check that the ANIMARK_API_KEY repository secret exists and is passed as `api_key`.";
-var PLAN_MESSAGES = {
-  FREE_PROJECT_LIMIT_REACHED: `The free plan project limit has been reached. Upgrade at ${PRICING_URL} or use another API key.`,
-  TEAM_SUBSCRIPTION_REQUIRED: `This API key needs an active team subscription. See ${PRICING_URL}.`
-};
-var McpError = class extends Error {
-  constructor(kind, message) {
-    super(message);
-    this.kind = kind;
-    this.name = "McpError";
-  }
-};
-var BACKOFF_BASE_MS = 1e3;
-var MAX_WAIT_MS = 65e3;
-function normalizeApiUrl(raw) {
-  let url;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new McpError("config", "api_url is not a valid URL.");
-  }
-  const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) throw new McpError("config", "api_url must use https.");
-  if (url.username || url.password || url.search || url.hash) throw new McpError("config", "api_url must not contain credentials, a query string or a fragment.");
-  return url.toString().replace(/\/+$/, "");
-}
-function parseJson(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-function rpcMessage(text, contentType, id) {
-  if (!contentType.includes("text/event-stream")) return parseJson(text);
-  for (const event of text.split(/\r?\n\r?\n/)) {
-    const data = event.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("\n");
-    const message = parseJson(data);
-    if (message?.id === id) return message;
-  }
-  return null;
-}
-var issues = (v) => Array.isArray(v) ? v.filter((i) => typeof i?.message === "string") : [];
-var McpClient = class {
-  constructor(options) {
-    this.options = options;
-    this.nextId = 1;
-    /** After one call exhausts its retries, later calls try once so an outage cannot stall the job for hours. */
-    this.degraded = false;
-    this.url = normalizeApiUrl(options.apiUrl);
-  }
-  async validate(dsl) {
-    const { data } = await this.call("validate_dsl", { dsl });
-    if (typeof data.valid !== "boolean") throw new McpError("bad-response", "The service returned no validation verdict.");
-    return {
-      valid: data.valid,
-      ...typeof data.diagramType === "string" ? { diagramType: data.diagramType } : {},
-      errors: issues(data.errors),
-      warnings: issues(data.warnings)
-    };
-  }
-  async lint(dsl) {
-    const { data } = await this.call("lint_architecture", { dsl });
-    if (!Array.isArray(data.diagnostics)) throw new McpError("bad-response", "The service returned no lint diagnostics.");
-    return {
-      diagnostics: data.diagnostics,
-      suppressedCount: typeof data.suppressedCount === "number" ? data.suppressedCount : 0,
-      notices: Array.isArray(data.notices) ? data.notices : []
-    };
-  }
-  async render(dsl, theme) {
-    const { data, content } = await this.call("render_diagram", { dsl, theme });
-    const png = content.find((c) => c.type === "image")?.data;
-    return {
-      valid: data.valid === true,
-      ...typeof data.diagramType === "string" ? { diagramType: data.diagramType } : {},
-      ...typeof data.svg === "string" && data.svg.startsWith("<svg") ? { svg: data.svg } : {},
-      ...png ? { png } : {},
-      ...typeof data.studioUrl === "string" && /^https:\/\/[^\s()<>|]+$/.test(data.studioUrl) ? { studioUrl: data.studioUrl } : {},
-      ...typeof data.width === "number" ? { width: data.width } : {},
-      ...typeof data.height === "number" ? { height: data.height } : {}
-    };
-  }
-  async call(tool, args) {
-    if (args.dsl.length > MAX_DSL_CHARS) throw new McpError("too-large", `The diagram exceeds ${MAX_DSL_CHARS} characters.`);
-    const id = this.nextId++;
-    const body = JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: tool, arguments: args } });
-    if (Buffer.byteLength(body, "utf8") > MAX_BODY_BYTES) throw new McpError("too-large", `The request exceeds ${MAX_BODY_BYTES / 1024} KiB.`);
-    const attempts = this.degraded ? 1 : this.options.maxAttempts ?? 4;
-    for (let attempt = 1; ; attempt++) {
-      const outcome = await this.send(id, body);
-      if ("data" in outcome) {
-        this.degraded = false;
-        return outcome;
-      }
-      if (!outcome.retryable) throw outcome.error;
-      if (attempt >= attempts) {
-        this.degraded = true;
-        throw outcome.error;
-      }
-      const backoff = BACKOFF_BASE_MS * 2 ** (attempt - 1);
-      await this.options.sleep(Math.min(MAX_WAIT_MS, Math.max(backoff, outcome.retryAfterMs ?? 0)));
-    }
-  }
-  async send(id, body) {
-    const timeoutMs = this.options.timeoutMs ?? 6e4;
-    let res;
-    let text;
-    try {
-      res = await this.options.fetch(this.url, {
-        method: "POST",
-        // A redirect must not carry the Authorization header elsewhere.
-        redirect: "error",
-        headers: {
-          Accept: "application/json, text/event-stream",
-          "Content-Type": "application/json",
-          "User-Agent": "animark-github-action",
-          ...this.options.apiKey ? { Authorization: `Bearer ${this.options.apiKey}` } : {}
-        },
-        body,
-        signal: AbortSignal.timeout(timeoutMs)
-      });
-      text = await res.text();
-    } catch (e) {
-      const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
-      return {
-        retryable: true,
-        error: timedOut ? new McpError("timeout", `The AniMark service did not answer within ${timeoutMs / 1e3}s.`) : new McpError("network", `Cannot reach the AniMark service (${redact(e instanceof Error ? e.message : String(e))}).`)
-      };
-    }
-    const planCode = Object.keys(PLAN_MESSAGES).find((c) => text.includes(c));
-    if (planCode) return { retryable: false, error: new McpError("plan", PLAN_MESSAGES[planCode] ?? PRICING_URL) };
-    if (res.status === 402) return { retryable: false, error: new McpError("plan", `The service requires a paid plan (HTTP 402). See ${PRICING_URL}.`) };
-    if (res.status === 429) {
-      const seconds = Number(res.headers.get("retry-after"));
-      return { retryable: true, retryAfterMs: seconds > 0 ? seconds * 1e3 : 3e4, error: new McpError("rate-limit", `Rate limited by the AniMark service (HTTP 429). Set api_key (ANIMARK_API_KEY) for a higher quota, see ${PRICING_URL}.`) };
-    }
-    if (res.status === 403 && text.includes("SSO_REQUIRED")) return { retryable: false, error: new McpError("auth", SSO_REQUIRED_MESSAGE) };
-    if (res.status === 401 || res.status === 403) return { retryable: false, error: new McpError("auth", `The service rejected the request (HTTP ${res.status}). ${KEY_HINT}`) };
-    if (res.status === 413) return { retryable: false, error: new McpError("too-large", "The service rejected the diagram as too large (HTTP 413).") };
-    if (!res.ok) return { retryable: res.status >= 500, error: new McpError("server", `The AniMark service returned HTTP ${res.status}.`) };
-    const rpc = rpcMessage(text, res.headers.get("content-type") ?? "", id);
-    if (rpc?.error) return { retryable: false, error: new McpError("server", `The AniMark service reported: ${rpc.error.message ?? "unknown error"}`) };
-    const data = rpc?.result?.structuredContent;
-    if (!data) return { retryable: false, error: new McpError("bad-response", "The endpoint did not return an MCP tool result.") };
-    if (rpc.result?.isError) return { retryable: false, error: new McpError("server", "The AniMark service could not process the diagram.") };
-    return { data, content: rpc.result?.content ?? [] };
-  }
-};
-
 // src/linter.ts
-var fromIssue = (i, severity) => ({
-  ruleId: i.code ?? (severity === "error" ? "DSL_ERROR" : "DSL_WARNING"),
-  severity,
-  message: i.message,
-  ...i.line ? { line: i.line } : {}
-});
-async function checkDiagram(client, change) {
+var STYLE_UNSUPPORTED_MESSAGE = "Style checks were skipped: the backend does not support them (they need AniMark MCP 2.1.0 or a newer backend). Other checks ran.";
+var SERVICE_KINDS = ["timeout", "network", "rate-limit", "server", "bad-response", "style-unsupported"];
+var isServiceFailure = (kind) => kind !== void 0 && SERVICE_KINDS.includes(kind);
+var LINTABLE = /* @__PURE__ */ new Set(["architecture", "component", "deployment", "flowchart"]);
+var isLintable = (diagramType) => {
+  if (!diagramType) return true;
+  const t = diagramType.toLowerCase();
+  return LINTABLE.has(t) || t.startsWith("c4");
+};
+var fromIssue = (i, severity) => {
+  const sev = severity === "error" ? "error" : i.severity ?? "warning";
+  return {
+    ruleId: i.code ?? (sev === "error" ? "DSL_ERROR" : "DSL_WARNING"),
+    severity: sev,
+    message: i.message,
+    ...i.line ? { line: i.line } : {},
+    ...i.fix ? { remediation: i.fix } : {},
+    ...i.docs ? { docs: i.docs } : {}
+  };
+};
+async function checkDiagram(client, change, options = {}) {
   const result = { diagnostics: [], suppressedCount: 0 };
   if (change.loadError) return { ...result, unchecked: change.loadError };
   if (change.status === "deleted") return result;
   try {
-    const v = await client.validate(change.after);
+    const styleSupported = options.style ? (await client.capabilities()).style : false;
+    const v = await client.validate(change.after, styleSupported);
     if (v.diagramType) result.diagramType = v.diagramType;
     result.diagnostics.push(...v.errors.map((e) => fromIssue(e, "error")), ...v.warnings.map((w) => fromIssue(w, "warning")));
     if (!v.valid) {
@@ -596,6 +686,11 @@ async function checkDiagram(client, change) {
       if (v.errors.length === 0) result.diagnostics.push({ ruleId: "DSL_ERROR", severity: "error", message: "The diagram is not valid." });
       return result;
     }
+    if (options.style && !styleSupported) {
+      result.unchecked = STYLE_UNSUPPORTED_MESSAGE;
+      result.uncheckedKind = "style-unsupported";
+    }
+    if (!isLintable(v.diagramType)) return result;
     const lint = await client.lint(change.after);
     result.suppressedCount = lint.suppressedCount;
     result.diagnostics.push(
@@ -611,24 +706,49 @@ async function checkDiagram(client, change) {
   } catch (e) {
     if (!(e instanceof McpError)) throw e;
     if (e.kind === "too-large") result.diagnostics.push({ ruleId: "DSL_TOO_LARGE", severity: "error", message: e.message });
-    else result.unchecked = e.message;
+    else {
+      result.unchecked = e.message;
+      result.uncheckedKind = e.kind;
+    }
   }
   return result;
 }
 var LEVEL = { error: "error", warning: "warning", info: "notice" };
-function emitAnnotations(io2, file, result) {
-  for (const d of result.diagnostics) {
-    annotate(io2, LEVEL[d.severity], `[${d.ruleId}] ${d.message}`, { file, line: d.line ?? 1 });
-  }
-  if (result.unchecked) annotate(io2, "warning", `[ANIMARK_UNCHECKED] This diagram was not checked: ${result.unchecked}`, { file, line: 1 });
+var ANNOTATION_LIMIT = 10;
+function collectAnnotations(file, result) {
+  const out = result.diagnostics.map((d) => ({ level: LEVEL[d.severity], message: `[${d.ruleId}] ${d.message}`, file, line: d.line ?? 1 }));
+  if (result.unchecked) out.push({ level: "warning", message: `[ANIMARK_UNCHECKED] This diagram was not checked: ${result.unchecked}`, file, line: 1 });
+  return out;
 }
-function evaluateGate(results, failOn, incomplete = false) {
+function planAnnotations(all, reserve) {
+  const by = (level) => all.filter((a) => a.level === level);
+  const [errors, warnings, notices] = [by("error"), by("warning"), by("notice")];
+  const errorCap = ANNOTATION_LIMIT - reserve.error;
+  const hiddenWith = (warningCap2) => Math.max(0, errors.length - errorCap) + Math.max(0, warnings.length - warningCap2) + Math.max(0, notices.length - ANNOTATION_LIMIT);
+  let warningCap = ANNOTATION_LIMIT - reserve.warning;
+  if (hiddenWith(warningCap) > 0) warningCap -= 1;
+  const hidden = hiddenWith(warningCap);
+  const emit = [...errors.slice(0, errorCap), ...warnings.slice(0, Math.max(0, warningCap)), ...notices.slice(0, ANNOTATION_LIMIT)];
+  if (hidden > 0) {
+    emit.push({
+      level: "warning",
+      message: `AniMark: ${hidden} more finding(s) not shown as annotations (GitHub shows at most 10 errors and 10 warnings per step); see the pull request comment or job summary.`
+    });
+  }
+  return { emit, hidden };
+}
+function emitAnnotations(io2, planned) {
+  for (const a of planned) annotate(io2, a.level, a.message, { ...a.file ? { file: a.file } : {}, ...a.line ? { line: a.line } : {} });
+}
+function evaluateGate(results, failOn, incomplete = false, onServiceError = "fail") {
   const all = results.flatMap((r) => r.diagnostics);
   const errorCount = all.filter((d) => d.severity === "error").length;
   const warningCount = all.filter((d) => d.severity === "warning").length;
-  const uncheckedCount = results.filter((r) => r.unchecked).length;
-  const blocked = errorCount > 0 || failOn === "warning" && warningCount > 0 || uncheckedCount > 0 || incomplete;
-  return { errorCount, warningCount, uncheckedCount, gatePassed: failOn === "none" || !blocked };
+  const infoCount = all.filter((d) => d.severity === "info").length;
+  const unchecked = results.filter((r) => r.unchecked);
+  const uncheckedIgnored = onServiceError === "pass" ? unchecked.filter((r) => isServiceFailure(r.uncheckedKind)).length : 0;
+  const blocked = errorCount > 0 || failOn === "warning" && warningCount > 0 || unchecked.length - uncheckedIgnored > 0 || incomplete;
+  return { errorCount, warningCount, infoCount, uncheckedCount: unchecked.length, uncheckedIgnored, gatePassed: failOn === "none" || !blocked };
 }
 
 // src/previews.ts
@@ -654,15 +774,17 @@ function setOutputs(io2, o) {
   setOutput(io2, "changed_diagrams_count", String(o.changed));
   setOutput(io2, "error_count", String(o.errors));
   setOutput(io2, "warning_count", String(o.warnings));
+  setOutput(io2, "info_count", String(o.infos));
+  setOutput(io2, "unchecked_count", String(o.unchecked));
   setOutput(io2, "gate_passed", String(o.passed));
   setOutput(io2, "preview_dir", o.previewDir);
 }
-async function renderSide(client, dsl, theme) {
+async function renderSide(client, dsl, theme, locale) {
   try {
-    return { render: await client.render(dsl, theme) };
+    return { render: await client.render(dsl, theme, locale) };
   } catch (e) {
     if (!(e instanceof McpError)) throw e;
-    return { renderError: e.message };
+    return { renderError: e.message, renderErrorKind: e.kind };
   }
 }
 async function run({ io: io2, fetch: fetchImpl, sleep }) {
@@ -672,7 +794,7 @@ async function run({ io: io2, fetch: fetchImpl, sleep }) {
   const pr = parsePullRequestEvent(io2.env.GITHUB_EVENT_NAME, eventPath ? JSON.parse(readFileSync(eventPath, "utf8")) : null);
   if (!pr) {
     annotate(io2, "notice", "AniMark only checks pull_request and pull_request_target events; nothing to do.");
-    setOutputs(io2, { changed: 0, errors: 0, warnings: 0, passed: true, previewDir: "" });
+    setOutputs(io2, { changed: 0, errors: 0, warnings: 0, infos: 0, unchecked: 0, passed: true, previewDir: "" });
     return 0;
   }
   const repo = io2.env.GITHUB_REPOSITORY;
@@ -685,27 +807,33 @@ async function run({ io: io2, fetch: fetchImpl, sleep }) {
   let previewsWritten = false;
   const files = [];
   for (const change of changes) {
-    const check = await checkDiagram(client, change);
-    emitAnnotations(io2, change.path, check);
+    const check = await checkDiagram(client, change, { style: inputs.style });
     const report = { change, check, before: {}, after: {} };
-    for (const side of renderableSides(change, check)) {
-      report[side] = await renderSide(client, change[side], inputs.theme);
+    const sides = inputs.previews ? renderableSides(change, check) : [];
+    for (const side of sides) {
+      const twin = side === "after" && sides.includes("before") && change.before === change.after;
+      report[side] = twin ? report.before : await renderSide(client, change[side], inputs.theme, inputs.locale);
       const render = report[side].render;
       if (render && writePreview(previewDir, change.path, side, render)) previewsWritten = true;
     }
     files.push(report);
   }
-  const gate = evaluateGate(files.map((f) => f.check), inputs.failOn, truncated);
+  if (client.localeIgnored) info(io2, "The backend does not support `locale`; previews use its default language.");
+  const gate = evaluateGate(files.map((f) => f.check), inputs.failOn, truncated, inputs.onServiceError);
+  const plan = planAnnotations(files.flatMap((f) => collectAnnotations(f.change.path, f.check)), { error: gate.gatePassed ? 0 : 1, warning: 1 });
   setOutputs(io2, {
     changed: changes.length,
     errors: gate.errorCount,
     warnings: gate.warningCount,
+    infos: gate.infoCount,
+    unchecked: gate.uncheckedCount,
     passed: gate.gatePassed,
     previewDir: previewsWritten ? previewDir : ""
   });
   const runUrl = io2.env.GITHUB_SERVER_URL && io2.env.GITHUB_RUN_ID ? `${io2.env.GITHUB_SERVER_URL}/${repo}/actions/runs/${io2.env.GITHUB_RUN_ID}` : void 0;
-  const reportInput = { files, gate, previewsWritten, truncated, ...runUrl ? { runUrl } : {} };
+  const reportInput = { files, gate, previewsWritten, truncated, previewsDisabled: !inputs.previews, hiddenAnnotations: plan.hidden, ...runUrl ? { runUrl } : {} };
   writeJobSummary(io2, buildReport(reportInput, SUMMARY_BUDGET));
+  emitAnnotations(io2, plan.emit);
   try {
     const outcome = await publishComment(github, pr.number, redact(buildReport(reportInput)), { mode: inputs.commentMode, hasChanges: changes.length > 0 });
     info(io2, `Pull request comment: ${outcome}.`);
@@ -718,7 +846,7 @@ async function run({ io: io2, fetch: fetchImpl, sleep }) {
   return 1;
 }
 function renderableSides(change, check) {
-  if (change.loadError || check.unchecked !== void 0) return [];
+  if (change.loadError || check.unchecked !== void 0 && check.uncheckedKind !== "style-unsupported") return [];
   const sides = [];
   if (change.status !== "added") sides.push("before");
   if (change.status !== "deleted" && !check.invalid) sides.push("after");
