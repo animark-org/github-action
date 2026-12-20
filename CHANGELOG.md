@@ -30,9 +30,9 @@ Default behaviour is unchanged: with the new inputs left at their defaults, a wo
   unedited rename renders once.
 - At most 10 errors, 10 warnings and 10 notices are emitted as annotations (GitHub's per-step limit); a last warning
   says how many are only in the comment and job summary.
-- `429` and `401` messages follow the service's error code: `ANONYMOUS_RATE_LIMITED` asks for `ANIMARK_API_KEY`;
-  `KEY_QUOTA_EXHAUSTED` names the plan and links to the upgrade page and is not retried; `INVALID_API_KEY` asks to check
-  or regenerate the key. Without a readable code the previous hint is shown (reworded: it no longer claims `api_key` is
+- `429` and `401` messages follow the service's error code: `anonymous_ip_limit` asks for `ANIMARK_API_KEY`;
+  `plan_quota_exhausted` (a per-minute rate) is retried after `Retry-After`, then names the plan and links to the upgrade
+  page; `invalid_api_key` asks to check or regenerate the key. Without a readable code the previous hint is shown (reworded: it no longer claims `api_key` is
   ignored).
 - README: rate-limit rules, requests per changed file, the `on_service_error` trade-off, annotation limit and how to
   verify a release.

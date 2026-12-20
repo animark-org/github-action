@@ -45,8 +45,8 @@ Do this only after `v1.1.0` and the `v1` tag are published (`docs/RELEASE.md`), 
 
 - [ ] **#2 Rate limits (missing)**: 60 requests per 60 seconds per IP without a key; with a valid `api_key`, per account
       and plan; private runner has no shared limit. Include the "requests per changed file" table (added 3, modified 4,
-      deleted 1, `previews: false` 2, `style: true` +1 per run). Explain the `429` codes (`ANONYMOUS_RATE_LIMITED`,
-      `KEY_QUOTA_EXHAUSTED`) and `401 INVALID_API_KEY`, and the ordered list of remedies (key first). Link to the
+      deleted 1, `previews: false` 2, `style: true` +1 per run). Explain the `429` codes (`anonymous_ip_limit`,
+      `plan_quota_exhausted`; both per-minute and retried) and `401 invalid_api_key`, and the ordered list of remedies (key first). Link to the
       pricing page for plan quotas; do **not** copy plan numbers into the Action page.
 - [ ] **#3 Fork pull requests**: replace the one-liner (`github-action.ts:83-84`) with the README section: read-only token
       under `pull_request`, report goes to the job summary; comment via `pull_request_target`, and do not check out or run

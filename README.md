@@ -219,9 +219,11 @@ The action honours `Retry-After` and makes up to four attempts per call, waiting
 Only when retries run out are the remaining diagrams reported as **not checked**, and with the default
 `on_service_error: fail` that fails the gate.
 
-The service's `429` response says which case you are in: `ANONYMOUS_RATE_LIMITED` (no key was sent: configure
-`ANIMARK_API_KEY`) or `KEY_QUOTA_EXHAUSTED` (the key's plan quota is used up: the message names the plan and links to
-the upgrade page). A `401` with `INVALID_API_KEY` means the secret is wrong or revoked; generate a new key.
+The service's `429` response says which case you are in: `anonymous_ip_limit` (no key was sent: configure
+`ANIMARK_API_KEY`) or `plan_quota_exhausted` (the key's plan allows only so many requests per minute: the message names
+the plan and links to the upgrade page). Both are per-minute rates, so the action waits for `Retry-After` and retries;
+only if the limit is still reached after four attempts is the diagram reported as not checked (and `on_service_error`
+decides). A `401` with `invalid_api_key` means the secret is wrong, revoked or expired; generate a new key.
 
 To reduce the risk, in this order:
 

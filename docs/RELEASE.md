@@ -5,6 +5,9 @@ the 16c batch only prepares the repository.
 
 ## 0. Before the tag
 
+0. **CHANGELOG date**: the `## 1.1.0 (...)` heading carries the preparation date. Set it to the day you push the tag. If it
+   needs changing, commit that single change to `main` first (its own commit and pull request), then tag that commit.
+
 1. Merge the 16c pull request (and make sure the 16b pull request is merged) into `main`.
 2. Check out the merge commit locally and confirm it is what you want to release:
    ```bash
@@ -74,7 +77,7 @@ Use a throw-away public repository with two `.animark` files. Do this from a **b
 - [ ] Push a second commit to the PR: the same comment is updated (no second comment).
 - [ ] A diagram with a syntax error: the job fails with an error annotation on the right line; `gate_passed` is `false`.
 - [ ] Remove the secret (or use a wrong key), rerun: the failure message says the key is missing or invalid
-      (`INVALID_API_KEY`: check or generate a new key). Restore the secret.
+      (`invalid_api_key`: check or generate a new key). Restore the secret.
 - [ ] Optional: temporarily remove `api_key` and rerun many times to see the per-IP rate-limit message pointing to
       `ANIMARK_API_KEY` (only if the limit is actually reached).
 - [ ] A fork PR (from another account): the job summary has the report, no comment, no crash.

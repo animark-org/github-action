@@ -22,9 +22,13 @@ const RATE_LIMIT_MESSAGE = `Rate limited by the AniMark service (HTTP 429). ${RA
 const ANONYMOUS_RATE_LIMIT_MESSAGE =
   "Rate limited by the AniMark service (HTTP 429): no API key was sent, so the public endpoint counts requests per IP address (60 per minute) and hosted runners share addresses. Create an API key, store it as the ANIMARK_API_KEY secret and pass it as `api_key: ${{ secrets.ANIMARK_API_KEY }}`: requests are then counted per account and plan instead.";
 const INVALID_KEY_MESSAGE =
-  "The service rejected the API key (HTTP 401, INVALID_API_KEY). Check the ANIMARK_API_KEY secret, or generate a new key and update the secret.";
+  "The service rejected the API key (HTTP 401, invalid_api_key). Check the ANIMARK_API_KEY secret, or generate a new key and update the secret.";
 
-/** The JSON error body, if any: `{ code, plan, upgradeUrl }` at top level or inside a JSON-RPC `error` / `error.data`. */
+/**
+ * The JSON error body of animark-web `mcpErrorBody` (src/server/mcp/quota.ts:65-80): `code` (lower case string), `plan`
+ * (`free` | `pro` | `team` | null) and `upgradeUrl` sit at the top level; `error.code` is the number -32000, so only
+ * string values count. Nested placements are tolerated.
+ */
 function errorBody(text: string): { code?: string; plan?: string; upgradeUrl?: string } {
   const root = parseJson(text) as Record<string, unknown> | null;
   if (!root || typeof root !== "object") return {};
@@ -37,13 +41,15 @@ function errorBody(text: string): { code?: string; plan?: string; upgradeUrl?: s
   return { code: pick("code"), plan: pick("plan"), upgradeUrl: pick("upgradeUrl") };
 }
 
+const PLAN_LABEL: Record<string, string> = { free: "Free", pro: "Pro", team: "Team" };
+
 function quotaMessage(body: { plan?: string; upgradeUrl?: string }): string {
-  const plan = body.plan && /^[\w .-]{1,40}$/.test(body.plan) ? body.plan : undefined;
+  const plan = body.plan ? PLAN_LABEL[body.plan.toLowerCase()] : undefined;
   const upgrade = body.upgradeUrl && /^https:\/\/[^\s()<>|]+$/.test(body.upgradeUrl) ? body.upgradeUrl : PRICING_URL;
-  return `The API key's request quota is used up${plan ? ` on the ${plan} plan` : ""} (HTTP 429, KEY_QUOTA_EXHAUSTED). Upgrade at ${upgrade} or wait for the quota to reset.`;
+  return `Rate limited by the AniMark service (HTTP 429, plan_quota_exhausted): ${plan ? `the ${plan} plan's` : "the API key's plan"} request limit per minute is reached. Upgrade at ${upgrade} for a higher limit.`;
 }
 
-export type McpErrorKind = "config" | "too-large" | "timeout" | "network" | "rate-limit" | "plan" | "auth" | "server" | "bad-response" | "rejected";
+export type McpErrorKind = "config" | "too-large" | "timeout" | "network" | "rate-limit" | "quota" | "plan" | "auth" | "server" | "bad-response" | "rejected";
 
 export class McpError extends Error {
   constructor(
@@ -333,12 +339,11 @@ export class McpClient {
     const planCode = Object.keys(PLAN_MESSAGES).find((c) => text.includes(c));
     if (planCode) return { retryable: false, error: new McpError("plan", PLAN_MESSAGES[planCode] ?? PRICING_URL) };
     const errBody = errorBody(text);
-    if (res.status === 429 && errBody.code === "KEY_QUOTA_EXHAUSTED") return { retryable: false, error: new McpError("plan", quotaMessage(errBody)) };
-    if (res.status === 401 && errBody.code === "INVALID_API_KEY") return { retryable: false, error: new McpError("auth", INVALID_KEY_MESSAGE) };
+    if (res.status === 401 && errBody.code === "invalid_api_key") return { retryable: false, error: new McpError("auth", INVALID_KEY_MESSAGE) };
     if (res.status === 402) return { retryable: false, error: new McpError("plan", `The service requires a paid plan (HTTP 402). See ${PRICING_URL}.`) };
     if (res.status === 429) {
       const seconds = Number(res.headers.get("retry-after"));
-      return { retryable: true, retryAfterMs: seconds > 0 ? seconds * 1000 : 30_000, error: new McpError("rate-limit", errBody.code === "ANONYMOUS_RATE_LIMITED" ? ANONYMOUS_RATE_LIMIT_MESSAGE : RATE_LIMIT_MESSAGE) };
+      return { retryable: true, retryAfterMs: seconds > 0 ? seconds * 1000 : 30_000, error: errBody.code === "plan_quota_exhausted" ? new McpError("quota", quotaMessage(errBody)) : new McpError("rate-limit", errBody.code === "anonymous_ip_limit" ? ANONYMOUS_RATE_LIMIT_MESSAGE : RATE_LIMIT_MESSAGE) };
     }
     // the code may arrive as a JSON field, inside a JSON-RPC error or as plain text from a gateway
     if (res.status === 403 && text.includes("SSO_REQUIRED")) return { retryable: false, error: new McpError("auth", SSO_REQUIRED_MESSAGE) };

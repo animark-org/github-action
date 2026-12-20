@@ -106,7 +106,7 @@ var PLAN_MESSAGES = {
 var RATE_LIMIT_HINT = "The public AniMark endpoint limits requests per IP address, and GitHub-hosted runners share IP addresses. Change fewer diagrams per pull request, set on_service_error: pass, or run a private animark-runner (api_url, self-hosted runner).";
 var RATE_LIMIT_MESSAGE = `Rate limited by the AniMark service (HTTP 429). ${RATE_LIMIT_HINT}`;
 var ANONYMOUS_RATE_LIMIT_MESSAGE = "Rate limited by the AniMark service (HTTP 429): no API key was sent, so the public endpoint counts requests per IP address (60 per minute) and hosted runners share addresses. Create an API key, store it as the ANIMARK_API_KEY secret and pass it as `api_key: ${{ secrets.ANIMARK_API_KEY }}`: requests are then counted per account and plan instead.";
-var INVALID_KEY_MESSAGE = "The service rejected the API key (HTTP 401, INVALID_API_KEY). Check the ANIMARK_API_KEY secret, or generate a new key and update the secret.";
+var INVALID_KEY_MESSAGE = "The service rejected the API key (HTTP 401, invalid_api_key). Check the ANIMARK_API_KEY secret, or generate a new key and update the secret.";
 function errorBody(text) {
   const root = parseJson(text);
   if (!root || typeof root !== "object") return {};
@@ -118,10 +118,11 @@ function errorBody(text) {
   };
   return { code: pick("code"), plan: pick("plan"), upgradeUrl: pick("upgradeUrl") };
 }
+var PLAN_LABEL = { free: "Free", pro: "Pro", team: "Team" };
 function quotaMessage(body) {
-  const plan = body.plan && /^[\w .-]{1,40}$/.test(body.plan) ? body.plan : void 0;
+  const plan = body.plan ? PLAN_LABEL[body.plan.toLowerCase()] : void 0;
   const upgrade = body.upgradeUrl && /^https:\/\/[^\s()<>|]+$/.test(body.upgradeUrl) ? body.upgradeUrl : PRICING_URL;
-  return `The API key's request quota is used up${plan ? ` on the ${plan} plan` : ""} (HTTP 429, KEY_QUOTA_EXHAUSTED). Upgrade at ${upgrade} or wait for the quota to reset.`;
+  return `Rate limited by the AniMark service (HTTP 429, plan_quota_exhausted): ${plan ? `the ${plan} plan's` : "the API key's plan"} request limit per minute is reached. Upgrade at ${upgrade} for a higher limit.`;
 }
 var McpError = class extends Error {
   constructor(kind, message) {
@@ -307,12 +308,11 @@ var McpClient = class {
     const planCode = Object.keys(PLAN_MESSAGES).find((c) => text.includes(c));
     if (planCode) return { retryable: false, error: new McpError("plan", PLAN_MESSAGES[planCode] ?? PRICING_URL) };
     const errBody = errorBody(text);
-    if (res.status === 429 && errBody.code === "KEY_QUOTA_EXHAUSTED") return { retryable: false, error: new McpError("plan", quotaMessage(errBody)) };
-    if (res.status === 401 && errBody.code === "INVALID_API_KEY") return { retryable: false, error: new McpError("auth", INVALID_KEY_MESSAGE) };
+    if (res.status === 401 && errBody.code === "invalid_api_key") return { retryable: false, error: new McpError("auth", INVALID_KEY_MESSAGE) };
     if (res.status === 402) return { retryable: false, error: new McpError("plan", `The service requires a paid plan (HTTP 402). See ${PRICING_URL}.`) };
     if (res.status === 429) {
       const seconds = Number(res.headers.get("retry-after"));
-      return { retryable: true, retryAfterMs: seconds > 0 ? seconds * 1e3 : 3e4, error: new McpError("rate-limit", errBody.code === "ANONYMOUS_RATE_LIMITED" ? ANONYMOUS_RATE_LIMIT_MESSAGE : RATE_LIMIT_MESSAGE) };
+      return { retryable: true, retryAfterMs: seconds > 0 ? seconds * 1e3 : 3e4, error: errBody.code === "plan_quota_exhausted" ? new McpError("quota", quotaMessage(errBody)) : new McpError("rate-limit", errBody.code === "anonymous_ip_limit" ? ANONYMOUS_RATE_LIMIT_MESSAGE : RATE_LIMIT_MESSAGE) };
     }
     if (res.status === 403 && text.includes("SSO_REQUIRED")) return { retryable: false, error: new McpError("auth", SSO_REQUIRED_MESSAGE) };
     if (res.status === 401 || res.status === 403) return { retryable: false, error: new McpError("auth", `The service rejected the request (HTTP ${res.status}). ${KEY_HINT}`) };
@@ -674,7 +674,7 @@ function readInputs(io2) {
 
 // src/linter.ts
 var STYLE_UNSUPPORTED_MESSAGE = "Style checks were skipped: the backend does not support them (they need AniMark MCP 2.1.0 or a newer backend). Other checks ran.";
-var SERVICE_KINDS = ["timeout", "network", "rate-limit", "server", "bad-response", "style-unsupported"];
+var SERVICE_KINDS = ["timeout", "network", "rate-limit", "quota", "server", "bad-response", "style-unsupported"];
 var isServiceFailure = (kind) => kind !== void 0 && SERVICE_KINDS.includes(kind);
 var LINTABLE = /* @__PURE__ */ new Set(["architecture", "component", "deployment", "flowchart"]);
 var isLintable = (diagramType) => {

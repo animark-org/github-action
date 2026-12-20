@@ -252,6 +252,24 @@ describe("rate limit", () => {
     expect(top).toContain("⏱️ The public AniMark endpoint limits requests per IP address");
   });
 
+  it("a plan quota that stays exhausted is unchecked: it fails the gate, and passes with on_service_error: pass", async () => {
+    const quota = async () => json({ code: "plan_quota_exhausted", scope: "key", plan: "free", upgradeUrl: "https://www.animark.org/pricing" }, 429, { "Retry-After": "1" });
+    const run1 = async (inputs: Record<string, string>) => {
+      const h = harness({ ...world({ "d.animark": { after: "flowchart" } }), mcp: quota }, inputs);
+      const code = await go(h);
+      return { h, code };
+    };
+    const failed = await run1({});
+    expect(failed.code).toBe(1);
+    expect(failed.h.outputs()).toMatchObject({ gate_passed: "false", unchecked_count: "1" });
+    expect(failed.h.posted[0]?.body).toMatch(/Free plan.*https:\/\/www\.animark\.org\/pricing/);
+    expect(failed.h.posted[0]?.body).not.toContain("per IP address");
+    const passed = await run1({ INPUT_ON_SERVICE_ERROR: "pass" });
+    expect(passed.code).toBe(0);
+    expect(passed.h.outputs()).toMatchObject({ gate_passed: "true", unchecked_count: "1" });
+    expect(passed.h.io.lines.join("\n")).toContain("[ANIMARK_UNCHECKED]");
+  });
+
   it("adds no hint without a rate limit", async () => {
     const h = harness(one("flowchart"));
     await go(h);
