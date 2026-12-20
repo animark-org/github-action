@@ -41,7 +41,7 @@ Only a full `vX.Y.Z` tag triggers the release workflow; the tag must be on `main
    ```
    `v1` and the peeled `v1.1.0^{}` must show the same SHA. If not, the "Move the major tag" step failed: read its log;
    as a last resort `git tag -f v1 v1.1.0 && git push -f origin refs/tags/v1`.
-4. The attestation exists and verifies (also the README instructions):
+4. The attestation exists and verifies (also the README instructions):  
    ```bash
    git clone --depth 1 --branch v1.1.0 https://github.com/animark-org/github-action.git /tmp/ga-verify
    gh attestation verify /tmp/ga-verify/dist/index.js --repo animark-org/github-action
