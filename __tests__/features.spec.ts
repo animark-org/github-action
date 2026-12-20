@@ -238,10 +238,9 @@ describe("rate limit", () => {
     await go(h);
     const body = h.posted[0]?.body ?? "";
     expect(body).toMatch(/per IP address/);
-    expect(body).toMatch(/ignores api_key/);
     expect(body).toMatch(/share IP addresses/);
     for (const option of [/fewer diagrams per pull request/, /on_service_error: pass/, /private animark-runner/]) expect(body).toMatch(option);
-    expect(body).not.toMatch(/higher quota|ANIMARK_API_KEY/);
+    expect(body).not.toMatch(/higher quota|ignores api_key/);
     expect(h.io.lines.join("\n")).not.toMatch(/higher quota/);
   });
 

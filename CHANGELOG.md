@@ -2,7 +2,10 @@
 
 This project follows [Semantic Versioning](https://semver.org/). `v1` is a floating tag that points to the newest `v1.x.y`.
 
-## Unreleased
+## 1.1.0 (2026-12-21)
+
+Default behaviour is unchanged: with the new inputs left at their defaults, a workflow written for 1.0.x behaves as before
+(style checks stay off, `on_service_error` is `fail`, previews are rendered, no new permission is needed).
 
 ### Added
 
@@ -14,15 +17,30 @@ This project follows [Semantic Versioning](https://semver.org/). `v1` is a float
 - Input `on_service_error` (`fail` | `pass`, default `fail`) and output `unchecked_count`.
 - Server severities are kept: `info` findings are notices and never count towards `fail_on`; a rule's fix and docs link
   appear in the *Suggested fix* column.
+- Release provenance: the release workflow attests `dist/index.js` (SLSA build provenance, `gh attestation verify`).
+- `docs/RELEASE.md`, the maintainer's release checklist.
 
 ### Changed
 
+- `api_key` now works on the public endpoint: with a valid `amk_` key requests are counted per account and plan instead
+  of per IP address (60 per minute without a key). Setting the `ANIMARK_API_KEY` secret is recommended. A private
+  animark-runner still takes its own token.
+- The workflows pin third-party actions to commit SHAs; the release job runs with job-level permissions.
 - Fewer requests: `lint_architecture` runs only for diagram types it supports, the capability probe runs once, an
   unedited rename renders once.
 - At most 10 errors, 10 warnings and 10 notices are emitted as annotations (GitHub's per-step limit); a last warning
   says how many are only in the comment and job summary.
-- Rate limit messages explain that the public endpoint limits per IP address and ignores `api_key`. The
-  "set api_key for a higher quota" advice is gone; `api_key` is documented as the token of a private animark-runner.
+- `429` and `401` messages follow the service's error code: `ANONYMOUS_RATE_LIMITED` asks for `ANIMARK_API_KEY`;
+  `KEY_QUOTA_EXHAUSTED` names the plan and links to the upgrade page and is not retried; `INVALID_API_KEY` asks to check
+  or regenerate the key. Without a readable code the previous hint is shown (reworded: it no longer claims `api_key` is
+  ignored).
+- README: rate-limit rules, requests per changed file, the `on_service_error` trade-off, annotation limit and how to
+  verify a release.
+
+### Fixed
+
+- A `429` no longer ends with advice that did not match the service (the old text promised a higher quota for
+  `api_key`, then said it was ignored); the message now names the actual case, see above.
 
 ## 1.0.1 (2026-12-16)
 

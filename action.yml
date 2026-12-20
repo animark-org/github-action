@@ -15,7 +15,7 @@ inputs:
     required: false
     default: 'https://www.animark.org/api/mcp'
   api_key:
-    description: 'Token for a private animark-runner, sent as a Bearer token to api_url. The public endpoint ignores it.'
+    description: 'AniMark API key (amk_...), sent as a Bearer token to api_url. Recommended on the public endpoint: without a key requests are limited per IP address (60 per minute); with a valid key they are counted per account and plan. For a private animark-runner, use the runner token. Store it as the ANIMARK_API_KEY secret.'
     required: false
   files:
     description: 'Comma or newline separated globs of diagram files. Prefix with ! to exclude.'

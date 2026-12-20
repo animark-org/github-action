@@ -15,10 +15,33 @@ const PLAN_MESSAGES: Record<string, string> = {
   TEAM_SUBSCRIPTION_REQUIRED: `This API key needs an active team subscription. See ${PRICING_URL}.`,
 };
 
-/** The public endpoint counts requests per IP address and ignores api_key; hosted runners share addresses. */
+/** Shown when a 429 carries no readable `code`. Without an API key the public endpoint counts per IP address; hosted runners share addresses. */
 export const RATE_LIMIT_HINT =
-  "The public AniMark endpoint limits requests per IP address and ignores api_key, and GitHub-hosted runners share IP addresses. Change fewer diagrams per pull request, set on_service_error: pass, or run a private animark-runner (api_url, self-hosted runner).";
+  "The public AniMark endpoint limits requests per IP address, and GitHub-hosted runners share IP addresses. Change fewer diagrams per pull request, set on_service_error: pass, or run a private animark-runner (api_url, self-hosted runner).";
 const RATE_LIMIT_MESSAGE = `Rate limited by the AniMark service (HTTP 429). ${RATE_LIMIT_HINT}`;
+const ANONYMOUS_RATE_LIMIT_MESSAGE =
+  "Rate limited by the AniMark service (HTTP 429): no API key was sent, so the public endpoint counts requests per IP address (60 per minute) and hosted runners share addresses. Create an API key, store it as the ANIMARK_API_KEY secret and pass it as `api_key: ${{ secrets.ANIMARK_API_KEY }}`: requests are then counted per account and plan instead.";
+const INVALID_KEY_MESSAGE =
+  "The service rejected the API key (HTTP 401, INVALID_API_KEY). Check the ANIMARK_API_KEY secret, or generate a new key and update the secret.";
+
+/** The JSON error body, if any: `{ code, plan, upgradeUrl }` at top level or inside a JSON-RPC `error` / `error.data`. */
+function errorBody(text: string): { code?: string; plan?: string; upgradeUrl?: string } {
+  const root = parseJson(text) as Record<string, unknown> | null;
+  if (!root || typeof root !== "object") return {};
+  const error = root.error && typeof root.error === "object" ? (root.error as Record<string, unknown>) : undefined;
+  const data = error?.data && typeof error.data === "object" ? (error.data as Record<string, unknown>) : undefined;
+  const pick = (key: string): string | undefined => {
+    for (const o of [root, error, data]) if (typeof o?.[key] === "string") return o[key] as string;
+    return undefined;
+  };
+  return { code: pick("code"), plan: pick("plan"), upgradeUrl: pick("upgradeUrl") };
+}
+
+function quotaMessage(body: { plan?: string; upgradeUrl?: string }): string {
+  const plan = body.plan && /^[\w .-]{1,40}$/.test(body.plan) ? body.plan : undefined;
+  const upgrade = body.upgradeUrl && /^https:\/\/[^\s()<>|]+$/.test(body.upgradeUrl) ? body.upgradeUrl : PRICING_URL;
+  return `The API key's request quota is used up${plan ? ` on the ${plan} plan` : ""} (HTTP 429, KEY_QUOTA_EXHAUSTED). Upgrade at ${upgrade} or wait for the quota to reset.`;
+}
 
 export type McpErrorKind = "config" | "too-large" | "timeout" | "network" | "rate-limit" | "plan" | "auth" | "server" | "bad-response" | "rejected";
 
@@ -309,10 +332,13 @@ export class McpClient {
     // plan / quota problems can arrive as 402, 403 or 429; retrying never helps
     const planCode = Object.keys(PLAN_MESSAGES).find((c) => text.includes(c));
     if (planCode) return { retryable: false, error: new McpError("plan", PLAN_MESSAGES[planCode] ?? PRICING_URL) };
+    const errBody = errorBody(text);
+    if (res.status === 429 && errBody.code === "KEY_QUOTA_EXHAUSTED") return { retryable: false, error: new McpError("plan", quotaMessage(errBody)) };
+    if (res.status === 401 && errBody.code === "INVALID_API_KEY") return { retryable: false, error: new McpError("auth", INVALID_KEY_MESSAGE) };
     if (res.status === 402) return { retryable: false, error: new McpError("plan", `The service requires a paid plan (HTTP 402). See ${PRICING_URL}.`) };
     if (res.status === 429) {
       const seconds = Number(res.headers.get("retry-after"));
-      return { retryable: true, retryAfterMs: seconds > 0 ? seconds * 1000 : 30_000, error: new McpError("rate-limit", RATE_LIMIT_MESSAGE) };
+      return { retryable: true, retryAfterMs: seconds > 0 ? seconds * 1000 : 30_000, error: new McpError("rate-limit", errBody.code === "ANONYMOUS_RATE_LIMITED" ? ANONYMOUS_RATE_LIMIT_MESSAGE : RATE_LIMIT_MESSAGE) };
     }
     // the code may arrive as a JSON field, inside a JSON-RPC error or as plain text from a gateway
     if (res.status === 403 && text.includes("SSO_REQUIRED")) return { retryable: false, error: new McpError("auth", SSO_REQUIRED_MESSAGE) };
