@@ -29,3 +29,34 @@ describe("action.yml", () => {
     }
   });
 });
+
+describe("README", () => {
+  const readme = read("README.md");
+  const table = (heading: string): string[][] => {
+    const block = readme.split(new RegExp(`^## ${heading}\\n`, "m"))[1]?.split(/^## /m)[0] ?? "";
+    return block
+      .split("\n")
+      .filter((l) => l.startsWith("| `"))
+      .map((l) => l.split("|").slice(1, -1).map((c) => c.trim()));
+  };
+  const name = (cell: string | undefined): string => (cell ?? "").replace(/`/g, "");
+
+  it("lists exactly the inputs of action.yml, with the same defaults", () => {
+    const rows = table("Inputs");
+    expect(rows.map((r) => name(r[0])).sort()).toEqual(declared("inputs"));
+    for (const row of rows) {
+      const block = action.split(new RegExp(`^ {2}${name(row[0])}:\\n`, "m"))[1]?.split(/^ {2}\w+:/m)[0] ?? "";
+      const def = /default: '?(.*?)'?$/m.exec(block)?.[1];
+      expect(name(row[1]), `default of ${name(row[0])}`).toBe(def ?? "(none)");
+    }
+  });
+
+  it("lists exactly the outputs of action.yml", () => {
+    expect(table("Outputs").map((r) => name(r[0])).sort()).toEqual(declared("outputs"));
+  });
+
+  it("no longer promises a higher quota for api_key", () => {
+    for (const text of [readme, action]) expect(text).not.toMatch(/higher[- ]quota/i);
+    expect(action).toMatch(/Token for a private animark-runner/);
+  });
+});

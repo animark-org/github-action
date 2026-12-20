@@ -16,27 +16,37 @@ export const json = (body: unknown, status = 200, headers: Record<string, string
 export interface ToolCall {
   tool: string;
   dsl: string;
+  args: Record<string, unknown>;
   headers: Record<string, string>;
 }
 
-export type ToolHandler = (tool: string, dsl: string) => Record<string, unknown>;
+export type ToolHandler = (tool: string, dsl: string, args: Record<string, unknown>) => Record<string, unknown>;
 
 /** A well behaved service: "bad" DSL is invalid, "warn" raises a lint warning. */
-export const defaultTool: ToolHandler = (tool, dsl) => {
+export const defaultTool: ToolHandler = (tool, dsl, args) => {
   const bad = dsl.includes("bad");
-  if (tool === "validate_dsl") return { valid: !bad, diagramType: "flowchart", errors: bad ? [{ line: 2, code: "PARSE", message: "cannot parse" }] : [] };
+  const type = dsl.startsWith("sequence") ? "sequence" : "flowchart";
+  if (tool === "validate_dsl") {
+    // "colorful" breaks a style rule, but only when the caller asked for style checks.
+    const style = args.style === true && !bad && dsl.includes("colorful");
+    const warnings = [
+      ...(dsl.includes("enginenote") ? [{ line: 1, message: "engine warning" }] : []),
+      ...(style ? [{ line: 4, code: "no-literal-color", severity: "info", message: "literal color", fix: "use a semantic color", docs: "https://www.animark.org/docs/style/no-literal-color" }] : []),
+    ];
+    return { valid: !bad, diagramType: type, errors: bad ? [{ line: 2, code: "PARSE", message: "cannot parse" }] : [], ...(warnings.length ? { warnings } : {}) };
+  }
   if (tool === "lint_architecture") {
     const diagnostics = dsl.includes("warn")
       ? [{ ruleId: "ARCH_ORPHAN_INFRA_NODE", severity: "warning", line: 3, message: "orphan node", remediation: "connect it" }]
       : [];
     return { supported: true, diagnostics, suppressedCount: 0, notices: [] };
   }
-  return { valid: !bad, diagramType: "flowchart", svg: "<svg></svg>", width: 100, height: 50, studioUrl: "https://www.animark.org/studio?dsl=z.abc" };
+  return { valid: !bad, diagramType: type, svg: "<svg></svg>", width: 100, height: 50, studioUrl: "https://www.animark.org/studio?dsl=z.abc" };
 };
 
 export function rpcReply(init: RequestInit | undefined, handler: ToolHandler): Response {
-  const req = JSON.parse(String(init?.body)) as { id: number; params: { name: string; arguments: { dsl: string } } };
-  const data = handler(req.params.name, req.params.arguments.dsl);
+  const req = JSON.parse(String(init?.body)) as { id: number; params: { name: string; arguments: Record<string, unknown> & { dsl: string } } };
+  const data = handler(req.params.name, req.params.arguments.dsl, req.params.arguments);
   return json({ jsonrpc: "2.0", id: req.id, result: { structuredContent: data, content: [] } });
 }
 
@@ -48,6 +58,10 @@ export interface World {
   commentStatus?: number;
   tool?: ToolHandler;
   mcp?: (init?: RequestInit) => Promise<Response>;
+  /** An AniMark backend older than MCP 2.1.0: `tools/list` has no `style`, and the argument is dropped silently. */
+  legacy?: boolean;
+  /** A backend whose strict schema refuses `locale` with JSON-RPC -32602. */
+  rejectLocale?: boolean;
 }
 
 export interface Harness {
@@ -55,6 +69,8 @@ export interface Harness {
   fetch: typeof fetch;
   posted: { method: string; url: string; body: string }[];
   toolCalls: ToolCall[];
+  /** Every JSON-RPC method sent to the service, `tools/call` ones as `tools/call:<tool>`. */
+  requests: string[];
   outputs(): Record<string, string>;
   summary(): string;
 }
@@ -77,15 +93,26 @@ export function harness(world: World, inputs: Env = {}): Harness {
   });
   const posted: Harness["posted"] = [];
   const toolCalls: ToolCall[] = [];
+  const requests: string[] = [];
 
   const fakeFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = new URL(String(input));
     const method = init?.method ?? "GET";
     if (url.host !== "api.github.com") {
       if (world.mcp) return world.mcp(init);
-      const body = JSON.parse(String(init?.body)) as { params: { name: string; arguments: { dsl: string } } };
-      toolCalls.push({ tool: body.params.name, dsl: body.params.arguments.dsl, headers: init?.headers as Record<string, string> });
-      return rpcReply(init, world.tool ?? defaultTool);
+      const body = JSON.parse(String(init?.body)) as { id: number; method: string; params: { name: string; arguments: Record<string, unknown> & { dsl: string } } };
+      if (body.method === "tools/list") {
+        requests.push("tools/list");
+        const style = world.legacy ? {} : { style: { type: "boolean" } };
+        const tools = [{ name: "validate_dsl", inputSchema: { type: "object", properties: { dsl: { type: "string" }, ...style } } }, { name: "lint_architecture", inputSchema: {} }];
+        return json({ jsonrpc: "2.0", id: body.id, result: { tools } });
+      }
+      requests.push(`tools/call:${body.params.name}`);
+      const args = body.params.arguments;
+      toolCalls.push({ tool: body.params.name, dsl: args.dsl, args, headers: init?.headers as Record<string, string> });
+      if (world.rejectLocale && "locale" in args) return json({ jsonrpc: "2.0", id: body.id, error: { code: -32602, message: "Invalid params: locale" } });
+      const handler = world.tool ?? defaultTool;
+      return rpcReply(init, world.legacy ? (tool, dsl, a) => handler(tool, dsl, { ...a, style: undefined }) : handler);
     }
     const p = url.pathname.replace("/repos/o/r", "");
     if (method !== "GET") {
@@ -108,6 +135,7 @@ export function harness(world: World, inputs: Env = {}): Harness {
     fetch: fakeFetch as typeof fetch,
     posted,
     toolCalls,
+    requests,
     outputs: () => {
       const out: Record<string, string> = {};
       for (const m of readFileSync(path.join(dir, "out"), "utf8").matchAll(/^(\w+)<<(\S+)\n([\s\S]*?)\n?\2$/gm)) out[m[1] ?? ""] = m[3] ?? "";

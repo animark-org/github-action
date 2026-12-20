@@ -2,6 +2,26 @@
 
 This project follows [Semantic Versioning](https://semver.org/). `v1` is a floating tag that points to the newest `v1.x.y`.
 
+## Unreleased
+
+### Added
+
+- Input `style` (default `false`): run the style rules via `validate_dsl`. The backend is probed once with `tools/list`;
+  an older one is reported as not checked instead of "no problems".
+- Input `locale` (`en` | `zh-CN`) for previews; a backend that rejects it is retried once without it.
+- Input `on_service_error` (`fail` | `pass`, default `fail`) and output `unchecked_count`.
+- Server severities are kept: `info` findings are notices and never count towards `fail_on`; a rule's fix and docs link
+  appear in the *Suggested fix* column.
+
+### Changed
+
+- Fewer requests: `lint_architecture` runs only for diagram types it supports, the capability probe runs once, an
+  unedited rename renders once, and `comment_mode: off` renders no previews (so `preview_dir` is empty).
+- At most 10 errors, 10 warnings and 10 notices are emitted as annotations (GitHub's per-step limit); a last warning
+  says how many are only in the comment and job summary.
+- Rate limit messages explain that the public endpoint limits per IP address and ignores `api_key`. The
+  "set api_key for a higher quota" advice is gone; `api_key` is documented as the token of a private animark-runner.
+
 ## 1.0.1 (2026-12-16)
 
 ### Security

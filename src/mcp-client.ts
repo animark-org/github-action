@@ -1,7 +1,7 @@
 // Stateless client for the AniMark MCP endpoint: one tool call = one JSON-RPC `tools/call` POST.
 // Parsing, linting and rendering all happen on the server.
 import { redact } from "./actions-io";
-import type { Theme } from "./inputs";
+import type { Locale, Theme } from "./inputs";
 
 /** Server limits (src/server/mcp): DSL characters and request body bytes. */
 export const MAX_DSL_CHARS = 100_000;
@@ -15,7 +15,12 @@ const PLAN_MESSAGES: Record<string, string> = {
   TEAM_SUBSCRIPTION_REQUIRED: `This API key needs an active team subscription. See ${PRICING_URL}.`,
 };
 
-export type McpErrorKind = "config" | "too-large" | "timeout" | "network" | "rate-limit" | "plan" | "auth" | "server" | "bad-response";
+/** The public endpoint counts requests per IP address and ignores api_key; hosted runners share addresses. */
+export const RATE_LIMIT_HINT =
+  "The public AniMark endpoint limits requests per IP address and ignores api_key, and GitHub-hosted runners share IP addresses. Change fewer diagrams per pull request, set on_service_error: pass, or run a private animark-runner (api_url, self-hosted runner).";
+const RATE_LIMIT_MESSAGE = `Rate limited by the AniMark service (HTTP 429). ${RATE_LIMIT_HINT}`;
+
+export type McpErrorKind = "config" | "too-large" | "timeout" | "network" | "rate-limit" | "plan" | "auth" | "server" | "bad-response" | "rejected";
 
 export class McpError extends Error {
   constructor(
@@ -27,11 +32,23 @@ export class McpError extends Error {
   }
 }
 
+export type IssueSeverity = "error" | "warning" | "info";
+
 export interface DslIssue {
   line?: number;
   column?: number;
   code?: string;
   message: string;
+  /** Only style rules carry these three; the engine's own warnings have none. */
+  severity?: IssueSeverity;
+  fix?: string;
+  docs?: string;
+}
+
+/** What the backend declares in `tools/list`. */
+export interface Capabilities {
+  /** `validate_dsl` accepts `style`. Older backends silently drop it, so only the schema tells. */
+  style: boolean;
 }
 
 export interface ValidationResult {
@@ -110,12 +127,29 @@ function rpcMessage(text: string, contentType: string, id: number): unknown {
   return null;
 }
 
-const issues = (v: unknown): DslIssue[] => (Array.isArray(v) ? v.filter((i): i is DslIssue => typeof (i as DslIssue | null)?.message === "string") : []);
+const SEVERITIES: readonly string[] = ["error", "warning", "info"];
+
+function issues(v: unknown): DslIssue[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .filter((i): i is DslIssue => typeof (i as DslIssue | null)?.message === "string")
+    .map((i) => ({
+      message: i.message,
+      ...(typeof i.line === "number" ? { line: i.line } : {}),
+      ...(typeof i.column === "number" ? { column: i.column } : {}),
+      ...(typeof i.code === "string" ? { code: i.code } : {}),
+      ...(typeof i.severity === "string" && SEVERITIES.includes(i.severity) ? { severity: i.severity } : {}),
+      ...(typeof i.fix === "string" && i.fix ? { fix: i.fix } : {}),
+      ...(typeof i.docs === "string" && i.docs ? { docs: i.docs } : {}),
+    }));
+}
 
 interface ToolReply {
   data: Record<string, unknown>;
   content: { type?: string; data?: string }[];
 }
+
+type RpcResult = Record<string, unknown>;
 
 interface Attempt {
   error: McpError;
@@ -128,13 +162,40 @@ export class McpClient {
   /** After one call exhausts its retries, later calls try once so an outage cannot stall the job for hours. */
   private degraded = false;
   private readonly url: string;
+  private capabilitiesPromise?: Promise<Capabilities>;
+  private localeRejected = false;
 
   constructor(private readonly options: McpClientOptions) {
     this.url = normalizeApiUrl(options.apiUrl);
   }
 
-  async validate(dsl: string): Promise<ValidationResult> {
-    const { data } = await this.call("validate_dsl", { dsl });
+  /** True once a backend refused `locale`: previews then use the backend's default language. */
+  get localeIgnored(): boolean {
+    return this.localeRejected;
+  }
+
+  /** One `tools/list` per run, shared by every file (a failure is shared too). */
+  capabilities(): Promise<Capabilities> {
+    this.capabilitiesPromise ??= this.probe();
+    return this.capabilitiesPromise;
+  }
+
+  private async probe(): Promise<Capabilities> {
+    let result: RpcResult;
+    try {
+      result = await this.request("tools/list", {});
+    } catch (e) {
+      // A backend that does not know the method cannot know `style` either.
+      if (e instanceof McpError && e.kind === "rejected") return { style: false };
+      throw e;
+    }
+    const tools = Array.isArray(result.tools) ? (result.tools as { name?: unknown; inputSchema?: { properties?: Record<string, { type?: unknown }> } }[]) : [];
+    const validate = tools.find((t) => t?.name === "validate_dsl");
+    return { style: validate?.inputSchema?.properties?.style?.type === "boolean" };
+  }
+
+  async validate(dsl: string, style = false): Promise<ValidationResult> {
+    const { data } = await this.call("validate_dsl", { dsl, ...(style ? { style: true } : {}) });
     if (typeof data.valid !== "boolean") throw new McpError("bad-response", "The service returned no validation verdict.");
     return {
       valid: data.valid,
@@ -154,8 +215,26 @@ export class McpClient {
     };
   }
 
-  async render(dsl: string, theme: Theme): Promise<RenderResult> {
-    const { data, content } = await this.call("render_diagram", { dsl, theme });
+  async render(dsl: string, theme: Theme, locale?: Locale): Promise<RenderResult> {
+    const sendLocale = locale !== undefined && !this.localeRejected;
+    try {
+      return await this.renderCall(dsl, theme, sendLocale ? locale : undefined);
+    } catch (e) {
+      if (!sendLocale || !(e instanceof McpError) || e.kind !== "rejected") throw e;
+    }
+    // An older backend refused the argument: retry once without it and remember.
+    this.localeRejected = true;
+    try {
+      return await this.renderCall(dsl, theme);
+    } catch (e) {
+      // The diagram, not the locale, was the problem.
+      this.localeRejected = false;
+      throw e;
+    }
+  }
+
+  private async renderCall(dsl: string, theme: Theme, locale?: Locale): Promise<RenderResult> {
+    const { data, content } = await this.call("render_diagram", { dsl, theme, ...(locale ? { locale } : {}) });
     const png = content.find((c) => c.type === "image")?.data;
     return {
       valid: data.valid === true,
@@ -168,18 +247,26 @@ export class McpClient {
     };
   }
 
-  private async call(tool: string, args: { dsl: string; theme?: Theme }): Promise<ToolReply> {
+  private async call(tool: string, args: { dsl: string } & Record<string, unknown>): Promise<ToolReply> {
     if (args.dsl.length > MAX_DSL_CHARS) throw new McpError("too-large", `The diagram exceeds ${MAX_DSL_CHARS} characters.`);
+    const result = await this.request("tools/call", { name: tool, arguments: args });
+    const data = result.structuredContent;
+    if (!data || typeof data !== "object") throw new McpError("bad-response", "The endpoint did not return an MCP tool result.");
+    if (result.isError) throw new McpError("server", "The AniMark service could not process the diagram.");
+    return { data: data as Record<string, unknown>, content: Array.isArray(result.content) ? (result.content as ToolReply["content"]) : [] };
+  }
+
+  private async request(method: string, params: unknown): Promise<RpcResult> {
     const id = this.nextId++;
-    const body = JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: tool, arguments: args } });
+    const body = JSON.stringify({ jsonrpc: "2.0", id, method, params });
     if (Buffer.byteLength(body, "utf8") > MAX_BODY_BYTES) throw new McpError("too-large", `The request exceeds ${MAX_BODY_BYTES / 1024} KiB.`);
 
     const attempts = this.degraded ? 1 : (this.options.maxAttempts ?? 4);
     for (let attempt = 1; ; attempt++) {
       const outcome = await this.send(id, body);
-      if ("data" in outcome) {
+      if ("result" in outcome) {
         this.degraded = false;
-        return outcome;
+        return outcome.result;
       }
       if (!outcome.retryable) throw outcome.error;
       if (attempt >= attempts) {
@@ -191,7 +278,7 @@ export class McpClient {
     }
   }
 
-  private async send(id: number, body: string): Promise<ToolReply | Attempt> {
+  private async send(id: number, body: string): Promise<{ result: RpcResult } | Attempt> {
     const timeoutMs = this.options.timeoutMs ?? 60_000;
     let res: Response;
     let text: string;
@@ -225,21 +312,22 @@ export class McpClient {
     if (res.status === 402) return { retryable: false, error: new McpError("plan", `The service requires a paid plan (HTTP 402). See ${PRICING_URL}.`) };
     if (res.status === 429) {
       const seconds = Number(res.headers.get("retry-after"));
-      return { retryable: true, retryAfterMs: seconds > 0 ? seconds * 1000 : 30_000, error: new McpError("rate-limit", `Rate limited by the AniMark service (HTTP 429). Set api_key (ANIMARK_API_KEY) for a higher quota, see ${PRICING_URL}.`) };
+      return { retryable: true, retryAfterMs: seconds > 0 ? seconds * 1000 : 30_000, error: new McpError("rate-limit", RATE_LIMIT_MESSAGE) };
     }
     // the code may arrive as a JSON field, inside a JSON-RPC error or as plain text from a gateway
     if (res.status === 403 && text.includes("SSO_REQUIRED")) return { retryable: false, error: new McpError("auth", SSO_REQUIRED_MESSAGE) };
     if (res.status === 401 || res.status === 403) return { retryable: false, error: new McpError("auth", `The service rejected the request (HTTP ${res.status}). ${KEY_HINT}`) };
     if (res.status === 413) return { retryable: false, error: new McpError("too-large", "The service rejected the diagram as too large (HTTP 413).") };
+    if (res.status === 400 || res.status === 422) return { retryable: false, error: new McpError("rejected", `The AniMark service rejected the request (HTTP ${res.status}).`) };
     if (!res.ok) return { retryable: res.status >= 500, error: new McpError("server", `The AniMark service returned HTTP ${res.status}.`) };
 
-    const rpc = rpcMessage(text, res.headers.get("content-type") ?? "", id) as
-      | { result?: { structuredContent?: Record<string, unknown>; content?: ToolReply["content"]; isError?: boolean }; error?: { message?: string } }
-      | null;
-    if (rpc?.error) return { retryable: false, error: new McpError("server", `The AniMark service reported: ${rpc.error.message ?? "unknown error"}`) };
-    const data = rpc?.result?.structuredContent;
-    if (!data) return { retryable: false, error: new McpError("bad-response", "The endpoint did not return an MCP tool result.") };
-    if (rpc.result?.isError) return { retryable: false, error: new McpError("server", "The AniMark service could not process the diagram.") };
-    return { data, content: rpc.result?.content ?? [] };
+    const rpc = rpcMessage(text, res.headers.get("content-type") ?? "", id) as { result?: RpcResult; error?: { code?: number; message?: string } } | null;
+    if (rpc?.error) {
+      // -32601 method not found, -32602 invalid params: the backend does not know what was asked.
+      const kind = rpc.error.code === -32601 || rpc.error.code === -32602 ? "rejected" : "server";
+      return { retryable: false, error: new McpError(kind, `The AniMark service reported: ${rpc.error.message ?? "unknown error"}`) };
+    }
+    if (!rpc?.result || typeof rpc.result !== "object") return { retryable: false, error: new McpError("bad-response", "The endpoint did not return an MCP tool result.") };
+    return { result: rpc.result };
   }
 }

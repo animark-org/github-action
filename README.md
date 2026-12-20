@@ -38,7 +38,7 @@ jobs:
           fail_on: error
           comment_mode: changes_only
           theme: light
-          # api_key: ${{ secrets.ANIMARK_API_KEY }}
+          # api_key: ${{ secrets.ANIMARK_RUNNER_TOKEN }} # only for a private animark-runner
 
       # Optional: keep the rendered SVG / PNG files. Runs even when the gate fails.
       - uses: actions/upload-artifact@v7
@@ -55,13 +55,13 @@ rendering. Choose one of two modes.
 
 ### SaaS (default)
 
-No configuration is needed: `api_url` defaults to the public endpoint, which is anonymous and rate limited per IP.
+No configuration is needed: `api_url` defaults to the public endpoint, which is anonymous and rate limited per IP
+address. It ignores `api_key`; see [Rate limits](#rate-limits).
 
 ```yaml
 - uses: animark-org/github-action@v1
   with:
     api_url: https://www.animark.org/api/mcp
-    # api_key: ${{ secrets.ANIMARK_API_KEY }}   # only for private or higher-quota endpoints
 ```
 
 ### Private `animark-runner` in your VPC
@@ -96,11 +96,14 @@ jobs:
 |---|---|---|
 | `github_token` | `${{ github.token }}` | Reads PR files and writes the comment. |
 | `api_url` | `https://www.animark.org/api/mcp` | Stateless MCP endpoint. Must be `https` (`http` is accepted for localhost only). |
-| `api_key` | (none) | Sent as `Authorization: Bearer` to `api_url`. The public endpoint is anonymous and ignores it. |
+| `api_key` | (none) | Token for a private `animark-runner`, sent as `Authorization: Bearer` to `api_url`. The public endpoint ignores it. |
 | `files` | `**/*.animark,**/*.amk` | Comma or newline separated globs (`*`, `**`, `?`, `{a,b}`). Prefix with `!` to exclude. |
 | `fail_on` | `error` | `error`, `warning` or `none`. |
 | `comment_mode` | `always` | `always`, `changes_only` (no new comment when no diagram changed; an existing one is still refreshed) or `off`. |
 | `theme` | `light` | `light` or `dark` previews. |
+| `style` | `false` | `true` also runs the visual-spec style rules. Needs AniMark MCP 2.1.0 or a newer backend; see [Style checks](#style-checks). |
+| `locale` | `en` | `en` or `zh-CN`: language of the text inside previews. Sent only when set; a backend that rejects it is retried without it. |
+| `on_service_error` | `fail` | `fail` or `pass`: whether diagrams that could not be checked because of the service fail the gate. See [Gate and branch protection](#gate-and-branch-protection). |
 
 ## Outputs
 
@@ -109,8 +112,9 @@ jobs:
 | `changed_diagrams_count` | Diagram files added, modified, renamed or deleted. |
 | `error_count` | Error diagnostics in head revisions. |
 | `warning_count` | Warning diagnostics in head revisions. |
+| `unchecked_count` | Diagrams that could not be (fully) checked. |
 | `gate_passed` | `true` or `false`. |
-| `preview_dir` | Directory with rendered previews; empty when nothing was rendered. |
+| `preview_dir` | Directory with rendered previews; empty when nothing was rendered (for example with `comment_mode: off`). |
 
 ## Gate and branch protection
 
@@ -120,9 +124,26 @@ jobs:
 | `warning` | there is at least one error or warning |
 | `none` | never because of findings |
 
+Findings keep the severity the server gives them: `error`, `warning` or `info`. `info` findings (the style rules)
+appear as notices and with 🔵 in the comment, and never count towards `fail_on`.
+
 The gate **fails closed**: with `error` or `warning`, a diagram that could not be checked (service unreachable,
 rate limited, download failed, or more than 3,000 files in the pull request) also fails the job.
 Re-run the job once the cause is resolved.
+
+With `on_service_error: pass`, diagrams that could not be checked **because of the service** (unavailable, timed out,
+rate limited, or style checks the backend cannot run) no longer fail the gate. They are never hidden: the comment and
+job summary say "N diagram(s) were not checked", and the output `unchecked_count` holds N. Problems in the diagram
+itself (parse errors, too large), a failed download, and misconfiguration (`401`/`403`, plan limits) always follow
+`fail_on`.
+
+### Style checks
+
+`style: true` calls `validate_dsl` with `style: true`. The action first asks the backend (`tools/list`, once per run)
+whether it supports the option, because an older backend would ignore it and the result would look like "no style
+problems". If it does not, the diagram is reported as not checked and the message says that AniMark MCP 2.1.0 or a
+newer backend is required. With the default `style: false` the request carries no `style` argument.
+Style rules report `info`, with a suggested fix and a link to the rule in the *Suggested fix* column.
 
 To block merging, open **Settings → Branches (or Rules → Rulesets) → Require status checks to pass** and add
 `Architecture lint gate` (the job `name`). Do not add a `paths:` filter to a required workflow: a skipped workflow
@@ -142,6 +163,9 @@ previews are replaced by a structural summary and diagnostics are kept.
 Each run upserts that one comment, identified by a hidden marker, so re-runs do not add new ones. Diagnostics
 appear both in the comment and as inline annotations on the changed files.
 
+GitHub shows at most 10 error and 10 warning annotations per step. The action emits errors first, then warnings, then
+notices, and when findings do not fit it adds a last warning saying how many are only in the comment and job summary.
+
 ## Fork pull requests
 
 With `pull_request`, the token of a fork PR is read-only: the gate still runs and the report goes to the job summary.
@@ -152,8 +176,16 @@ check out or run code from the pull request to the same job.
 
 - The content of changed diagrams is sent to `api_url`. Preview links carry the diagram source in the URL.
 - Diagrams are limited to 100,000 characters.
-- The public endpoint is rate limited per IP. The action honours `Retry-After` and backs off; a modified diagram
-  costs up to four requests.
+- A modified diagram costs up to four requests (validate, lint, render before, render after); lint is skipped for
+  diagram types it does not support, and `comment_mode: off` renders no previews.
+
+## Rate limits
+
+The public endpoint limits requests **per IP address** (60 per minute) and ignores `api_key`, so a key does not raise
+the quota. GitHub-hosted runners share IP addresses, so other jobs can use up the allowance. The action honours
+`Retry-After` and backs off; only when retries run out are the remaining diagrams reported as not checked. To avoid
+that: change fewer diagrams per pull request, set `on_service_error: pass`, or use a private `animark-runner` on a
+self-hosted runner.
 
 ## Development
 
