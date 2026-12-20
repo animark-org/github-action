@@ -47,6 +47,7 @@ export interface CheckResult {
 export interface GateSummary {
   errorCount: number;
   warningCount: number;
+  infoCount: number;
   /** Every diagram that was not (fully) checked. */
   uncheckedCount: number;
   /** How many of those did not block the gate because of `on_service_error: pass`. */
@@ -177,8 +178,9 @@ export function evaluateGate(results: readonly CheckResult[], failOn: FailOn, in
   const all = results.flatMap((r) => r.diagnostics);
   const errorCount = all.filter((d) => d.severity === "error").length;
   const warningCount = all.filter((d) => d.severity === "warning").length;
+  const infoCount = all.filter((d) => d.severity === "info").length;
   const unchecked = results.filter((r) => r.unchecked);
   const uncheckedIgnored = onServiceError === "pass" ? unchecked.filter((r) => isServiceFailure(r.uncheckedKind)).length : 0;
   const blocked = errorCount > 0 || (failOn === "warning" && warningCount > 0) || unchecked.length - uncheckedIgnored > 0 || incomplete;
-  return { errorCount, warningCount, uncheckedCount: unchecked.length, uncheckedIgnored, gatePassed: failOn === "none" || !blocked };
+  return { errorCount, warningCount, infoCount, uncheckedCount: unchecked.length, uncheckedIgnored, gatePassed: failOn === "none" || !blocked };
 }

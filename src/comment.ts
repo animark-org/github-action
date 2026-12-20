@@ -34,6 +34,8 @@ export interface ReportInput {
   truncated?: boolean;
   /** Findings that did not fit the annotation limit and are only listed here. */
   hiddenAnnotations?: number;
+  /** `previews: false`: no render was requested, so the table has no Before / After row. */
+  previewsDisabled?: boolean;
 }
 
 /** Text from the pull request: no HTML, table breaks, links or @mentions. */
@@ -102,7 +104,7 @@ export function changeSummary(change: DiagramChange): string {
   return `+${d.added} / −${d.removed} lines (${d.beforeLines} → ${d.afterLines}), connections +${d.connectionsAdded} / −${d.connectionsRemoved}`;
 }
 
-function visualBlock(f: FileReport): string {
+function visualBlock(f: FileReport, previews = true): string {
   const { change } = f;
   if (change.loadError) return "";
   const { patch } = diffDsl(change.before, change.after);
@@ -111,10 +113,9 @@ function visualBlock(f: FileReport): string {
   return [
     "<details><summary>Visual Diagram Diff</summary>",
     "",
-    "| Before | After |",
-    "|---|---|",
-    `| ${previewCell(f.before, change.status !== "added", "New file")} | ${previewCell(f.after, change.status !== "deleted", "Deleted")} |`,
-    "",
+    ...(previews
+      ? ["| Before | After |", "|---|---|", `| ${previewCell(f.before, change.status !== "added", "New file")} | ${previewCell(f.after, change.status !== "deleted", "Deleted")} |`, ""]
+      : []),
     changeSummary(change),
     "",
     ...(patch ? [`${fence}diff`, patch, fence, ""] : []),
@@ -156,7 +157,7 @@ function header(input: ReportInput): string {
 export function buildReport(input: ReportInput, budget: number = COMMENT_BUDGET): string {
   const top = header(input);
   const heads = input.files.map((f) => sectionHead(f, Infinity));
-  const visuals = input.files.map(visualBlock);
+  const visuals = input.files.map((f) => visualBlock(f, !input.previewsDisabled));
   const assemble = (h: string[], v: string[]): string => [top, ...h.map((head, i) => [head, v[i]].filter(Boolean).join("\n\n"))].join("\n\n");
 
   let body = assemble(heads, visuals);

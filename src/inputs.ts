@@ -17,6 +17,8 @@ export interface Inputs {
   theme: Theme;
   /** Run the visual-spec style rules (default off). */
   style: boolean;
+  /** Render before/after previews (default on). */
+  previews: boolean;
   /** Sent to render_diagram only when set; the server's own default is `en`. */
   locale?: Locale;
   onServiceError: OnServiceError;
@@ -45,6 +47,7 @@ export function readInputs(io: ActionsIo): Inputs {
     commentMode: choice("comment_mode", getInput(io, "comment_mode"), ["always", "changes_only", "off"], "always"),
     theme: choice("theme", getInput(io, "theme"), ["light", "dark"], "light"),
     style: choice("style", getInput(io, "style"), ["true", "false"], "false") === "true",
+    previews: choice("previews", getInput(io, "previews"), ["true", "false"], "true") === "true",
     ...(locale ? { locale } : {}),
     onServiceError: choice("on_service_error", getInput(io, "on_service_error"), ["fail", "pass"], "fail"),
   };

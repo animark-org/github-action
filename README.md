@@ -102,6 +102,7 @@ jobs:
 | `comment_mode` | `always` | `always`, `changes_only` (no new comment when no diagram changed; an existing one is still refreshed) or `off`. |
 | `theme` | `light` | `light` or `dark` previews. |
 | `style` | `false` | `true` also runs the visual-spec style rules. Needs AniMark MCP 2.1.0 or a newer backend; see [Style checks](#style-checks). |
+| `previews` | `true` | `false` renders no Before / After previews: no `render_diagram` requests are sent and `preview_dir` stays empty. Saves requests on the rate limited public endpoint. |
 | `locale` | `en` | `en` or `zh-CN`: language of the text inside previews. Sent only when set; a backend that rejects it is retried without it. |
 | `on_service_error` | `fail` | `fail` or `pass`: whether diagrams that could not be checked because of the service fail the gate. See [Gate and branch protection](#gate-and-branch-protection). |
 
@@ -112,9 +113,10 @@ jobs:
 | `changed_diagrams_count` | Diagram files added, modified, renamed or deleted. |
 | `error_count` | Error diagnostics in head revisions. |
 | `warning_count` | Warning diagnostics in head revisions. |
+| `info_count` | Info diagnostics in head revisions (they never count towards `fail_on`). |
 | `unchecked_count` | Diagrams that could not be (fully) checked. |
 | `gate_passed` | `true` or `false`. |
-| `preview_dir` | Directory with rendered previews; empty when nothing was rendered (for example with `comment_mode: off`). |
+| `preview_dir` | Directory with rendered previews; empty when nothing was rendered (for example with `previews: false`). |
 
 ## Gate and branch protection
 
@@ -177,14 +179,14 @@ check out or run code from the pull request to the same job.
 - The content of changed diagrams is sent to `api_url`. Preview links carry the diagram source in the URL.
 - Diagrams are limited to 100,000 characters.
 - A modified diagram costs up to four requests (validate, lint, render before, render after); lint is skipped for
-  diagram types it does not support, and `comment_mode: off` renders no previews.
+  diagram types it does not support, and `previews: false` renders no previews.
 
 ## Rate limits
 
 The public endpoint limits requests **per IP address** (60 per minute) and ignores `api_key`, so a key does not raise
 the quota. GitHub-hosted runners share IP addresses, so other jobs can use up the allowance. The action honours
 `Retry-After` and backs off; only when retries run out are the remaining diagrams reported as not checked. To avoid
-that: change fewer diagrams per pull request, set `on_service_error: pass`, or use a private `animark-runner` on a
+that: change fewer diagrams per pull request, set `previews: false` (a modified diagram then costs two requests instead of four), set `on_service_error: pass`, or use a private `animark-runner` on a
 self-hosted runner.
 
 ## Development

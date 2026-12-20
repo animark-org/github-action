@@ -109,6 +109,16 @@ describe("style", () => {
 describe("severity", () => {
   const check = (...severities: ("error" | "warning" | "info")[]): CheckResult => ({ diagnostics: severities.map((severity) => ({ ruleId: "R", severity, message: "m" })), suppressedCount: 0 });
 
+  it("info_count counts info diagnostics only, and the output is set", async () => {
+    expect(evaluateGate([check("info", "info", "warning", "error")], "none")).toMatchObject({ infoCount: 2, warningCount: 1, errorCount: 1 });
+    const h = harness(world({ "a.animark": { after: "flowchart colorful" }, "b.animark": { after: "flowchart colorful" }, "c.animark": { after: "flowchart" } }), { INPUT_STYLE: "true" });
+    await go(h);
+    expect(h.outputs()).toMatchObject({ info_count: "2", warning_count: "0" });
+    const none = harness(one("flowchart"));
+    await go(none);
+    expect(none.outputs().info_count).toBe("0");
+  });
+
   it("info never counts towards fail_on, even with warning", () => {
     expect(evaluateGate([check("info", "info", "info")], "warning")).toMatchObject({ gatePassed: true, errorCount: 0, warningCount: 0 });
     expect(evaluateGate([check("info", "warning")], "warning").gatePassed).toBe(false);
@@ -261,8 +271,10 @@ describe("request counts", () => {
     ["modified, invalid", modified("flowchart bad"), {}, [V, R]],
     ["deleted", world({ "d.animark": { status: "removed", before: "flowchart", after: "" } }), {}, [R]],
     ["modified, a type lint does not support", modified("sequence"), {}, [V, R, R]],
-    ["added, comment_mode: off", one("flowchart"), { INPUT_COMMENT_MODE: "off" }, [V, L]],
-    ["modified, comment_mode: off", modified("flowchart"), { INPUT_COMMENT_MODE: "off" }, [V, L]],
+    ["added, previews: false", one("flowchart"), { INPUT_PREVIEWS: "false" }, [V, L]],
+    ["modified, previews: false", modified("flowchart"), { INPUT_PREVIEWS: "false" }, [V, L]],
+    ["deleted, previews: false", world({ "d.animark": { status: "removed", before: "flowchart", after: "" } }), { INPUT_PREVIEWS: "false" }, []],
+    ["modified, comment_mode: off still renders", modified("flowchart"), { INPUT_COMMENT_MODE: "off" }, [V, L, R, R]],
     ["rename without edits", world({ "d.animark": { status: "renamed", previous: "old.animark", before: "flowchart", after: "flowchart" } }), {}, [V, L, R]],
     ["modified, style on", modified("flowchart"), { INPUT_STYLE: "true" }, ["tools/list", V, L, R, R]],
   ] as [string, World, Record<string, string>, string[]][])("%s", async (_name, w, inputs, expected) => {
@@ -278,11 +290,26 @@ describe("request counts", () => {
     expect(h.requests).toHaveLength(1 + 3 * 3);
   });
 
-  it("comment_mode: off renders no previews, so preview_dir is empty", async () => {
+  it("comment_mode: off still renders and writes preview_dir", async () => {
     const h = harness(one("flowchart"), { INPUT_COMMENT_MODE: "off" });
     await go(h);
-    expect(h.outputs().preview_dir).toBe("");
+    expect(h.outputs().preview_dir).not.toBe("");
     expect(h.posted).toHaveLength(0);
+  });
+
+  it("previews: false sends no render_diagram request and leaves preview_dir empty", async () => {
+    const h = harness(world({ "a.animark": { status: "modified", before: "flowchart", after: "flowchart x" }, "b.animark": { after: "sequence" } }), { INPUT_PREVIEWS: "false" });
+    expect(await go(h)).toBe(0);
+    expect(h.toolCalls.some((c) => c.tool === "render_diagram")).toBe(false);
+    expect(h.outputs().preview_dir).toBe("");
+    expect(h.posted[0]?.body).not.toContain("| Before | After |");
+    expect(h.posted[0]?.body).toContain("Visual Diagram Diff");
+  });
+
+  it("previews defaults to true and validates its value", () => {
+    expect(readInputs(fakeIo({})).previews).toBe(true);
+    expect(readInputs(fakeIo({ INPUT_PREVIEWS: "false" })).previews).toBe(false);
+    expect(() => readInputs(fakeIo({ INPUT_PREVIEWS: "no" }))).toThrow(/previews/);
   });
 
   it("knows which diagram types lint supports", () => {

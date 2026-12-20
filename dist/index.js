@@ -358,7 +358,7 @@ function changeSummary(change) {
   const d = diffDsl(change.before, change.after);
   return `+${d.added} / \u2212${d.removed} lines (${d.beforeLines} \u2192 ${d.afterLines}), connections +${d.connectionsAdded} / \u2212${d.connectionsRemoved}`;
 }
-function visualBlock(f) {
+function visualBlock(f, previews = true) {
   const { change } = f;
   if (change.loadError) return "";
   const { patch } = diffDsl(change.before, change.after);
@@ -366,10 +366,7 @@ function visualBlock(f) {
   return [
     "<details><summary>Visual Diagram Diff</summary>",
     "",
-    "| Before | After |",
-    "|---|---|",
-    `| ${previewCell(f.before, change.status !== "added", "New file")} | ${previewCell(f.after, change.status !== "deleted", "Deleted")} |`,
-    "",
+    ...previews ? ["| Before | After |", "|---|---|", `| ${previewCell(f.before, change.status !== "added", "New file")} | ${previewCell(f.after, change.status !== "deleted", "Deleted")} |`, ""] : [],
     changeSummary(change),
     "",
     ...patch ? [`${fence}diff`, patch, fence, ""] : [],
@@ -402,7 +399,7 @@ function header(input) {
 function buildReport(input, budget = COMMENT_BUDGET) {
   const top = header(input);
   const heads = input.files.map((f) => sectionHead(f, Infinity));
-  const visuals = input.files.map(visualBlock);
+  const visuals = input.files.map((f) => visualBlock(f, !input.previewsDisabled));
   const assemble = (h, v) => [top, ...h.map((head, i) => [head, v[i]].filter(Boolean).join("\n\n"))].join("\n\n");
   let body = assemble(heads, visuals);
   if (body.length <= budget) return body;
@@ -648,6 +645,7 @@ function readInputs(io2) {
     commentMode: choice("comment_mode", getInput(io2, "comment_mode"), ["always", "changes_only", "off"], "always"),
     theme: choice("theme", getInput(io2, "theme"), ["light", "dark"], "light"),
     style: choice("style", getInput(io2, "style"), ["true", "false"], "false") === "true",
+    previews: choice("previews", getInput(io2, "previews"), ["true", "false"], "true") === "true",
     ...locale ? { locale } : {},
     onServiceError: choice("on_service_error", getInput(io2, "on_service_error"), ["fail", "pass"], "fail")
   };
@@ -746,10 +744,11 @@ function evaluateGate(results, failOn, incomplete = false, onServiceError = "fai
   const all = results.flatMap((r) => r.diagnostics);
   const errorCount = all.filter((d) => d.severity === "error").length;
   const warningCount = all.filter((d) => d.severity === "warning").length;
+  const infoCount = all.filter((d) => d.severity === "info").length;
   const unchecked = results.filter((r) => r.unchecked);
   const uncheckedIgnored = onServiceError === "pass" ? unchecked.filter((r) => isServiceFailure(r.uncheckedKind)).length : 0;
   const blocked = errorCount > 0 || failOn === "warning" && warningCount > 0 || unchecked.length - uncheckedIgnored > 0 || incomplete;
-  return { errorCount, warningCount, uncheckedCount: unchecked.length, uncheckedIgnored, gatePassed: failOn === "none" || !blocked };
+  return { errorCount, warningCount, infoCount, uncheckedCount: unchecked.length, uncheckedIgnored, gatePassed: failOn === "none" || !blocked };
 }
 
 // src/previews.ts
@@ -775,6 +774,7 @@ function setOutputs(io2, o) {
   setOutput(io2, "changed_diagrams_count", String(o.changed));
   setOutput(io2, "error_count", String(o.errors));
   setOutput(io2, "warning_count", String(o.warnings));
+  setOutput(io2, "info_count", String(o.infos));
   setOutput(io2, "unchecked_count", String(o.unchecked));
   setOutput(io2, "gate_passed", String(o.passed));
   setOutput(io2, "preview_dir", o.previewDir);
@@ -794,7 +794,7 @@ async function run({ io: io2, fetch: fetchImpl, sleep }) {
   const pr = parsePullRequestEvent(io2.env.GITHUB_EVENT_NAME, eventPath ? JSON.parse(readFileSync(eventPath, "utf8")) : null);
   if (!pr) {
     annotate(io2, "notice", "AniMark only checks pull_request and pull_request_target events; nothing to do.");
-    setOutputs(io2, { changed: 0, errors: 0, warnings: 0, unchecked: 0, passed: true, previewDir: "" });
+    setOutputs(io2, { changed: 0, errors: 0, warnings: 0, infos: 0, unchecked: 0, passed: true, previewDir: "" });
     return 0;
   }
   const repo = io2.env.GITHUB_REPOSITORY;
@@ -809,7 +809,7 @@ async function run({ io: io2, fetch: fetchImpl, sleep }) {
   for (const change of changes) {
     const check = await checkDiagram(client, change, { style: inputs.style });
     const report = { change, check, before: {}, after: {} };
-    const sides = inputs.commentMode === "off" ? [] : renderableSides(change, check);
+    const sides = inputs.previews ? renderableSides(change, check) : [];
     for (const side of sides) {
       const twin = side === "after" && sides.includes("before") && change.before === change.after;
       report[side] = twin ? report.before : await renderSide(client, change[side], inputs.theme, inputs.locale);
@@ -825,12 +825,13 @@ async function run({ io: io2, fetch: fetchImpl, sleep }) {
     changed: changes.length,
     errors: gate.errorCount,
     warnings: gate.warningCount,
+    infos: gate.infoCount,
     unchecked: gate.uncheckedCount,
     passed: gate.gatePassed,
     previewDir: previewsWritten ? previewDir : ""
   });
   const runUrl = io2.env.GITHUB_SERVER_URL && io2.env.GITHUB_RUN_ID ? `${io2.env.GITHUB_SERVER_URL}/${repo}/actions/runs/${io2.env.GITHUB_RUN_ID}` : void 0;
-  const reportInput = { files, gate, previewsWritten, truncated, hiddenAnnotations: plan.hidden, ...runUrl ? { runUrl } : {} };
+  const reportInput = { files, gate, previewsWritten, truncated, previewsDisabled: !inputs.previews, hiddenAnnotations: plan.hidden, ...runUrl ? { runUrl } : {} };
   writeJobSummary(io2, buildReport(reportInput, SUMMARY_BUDGET));
   emitAnnotations(io2, plan.emit);
   try {

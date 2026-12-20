@@ -20,10 +20,11 @@ export interface Deps {
 /** Job summaries are capped at 1 MiB. */
 const SUMMARY_BUDGET = 900_000;
 
-function setOutputs(io: ActionsIo, o: { changed: number; errors: number; warnings: number; unchecked: number; passed: boolean; previewDir: string }): void {
+function setOutputs(io: ActionsIo, o: { changed: number; errors: number; warnings: number; infos: number; unchecked: number; passed: boolean; previewDir: string }): void {
   setOutput(io, "changed_diagrams_count", String(o.changed));
   setOutput(io, "error_count", String(o.errors));
   setOutput(io, "warning_count", String(o.warnings));
+  setOutput(io, "info_count", String(o.infos));
   setOutput(io, "unchecked_count", String(o.unchecked));
   setOutput(io, "gate_passed", String(o.passed));
   setOutput(io, "preview_dir", o.previewDir);
@@ -48,7 +49,7 @@ export async function run({ io, fetch: fetchImpl, sleep }: Deps): Promise<number
   const pr = parsePullRequestEvent(io.env.GITHUB_EVENT_NAME, eventPath ? JSON.parse(readFileSync(eventPath, "utf8")) : null);
   if (!pr) {
     annotate(io, "notice", "AniMark only checks pull_request and pull_request_target events; nothing to do.");
-    setOutputs(io, { changed: 0, errors: 0, warnings: 0, unchecked: 0, passed: true, previewDir: "" });
+    setOutputs(io, { changed: 0, errors: 0, warnings: 0, infos: 0, unchecked: 0, passed: true, previewDir: "" });
     return 0;
   }
   const repo = io.env.GITHUB_REPOSITORY;
@@ -65,8 +66,8 @@ export async function run({ io, fetch: fetchImpl, sleep }: Deps): Promise<number
   for (const change of changes) {
     const check = await checkDiagram(client, change, { style: inputs.style });
     const report: FileReport = { change, check, before: {}, after: {} };
-    // With no comment there is nothing to show a preview in: skip the requests.
-    const sides = inputs.commentMode === "off" ? [] : renderableSides(change, check);
+    // previews: false spends no render requests at all.
+    const sides = inputs.previews ? renderableSides(change, check) : [];
     for (const side of sides) {
       // A rename without edits has one picture, not two.
       const twin = side === "after" && sides.includes("before") && change.before === change.after;
@@ -85,13 +86,14 @@ export async function run({ io, fetch: fetchImpl, sleep }: Deps): Promise<number
     changed: changes.length,
     errors: gate.errorCount,
     warnings: gate.warningCount,
+    infos: gate.infoCount,
     unchecked: gate.uncheckedCount,
     passed: gate.gatePassed,
     previewDir: previewsWritten ? previewDir : "",
   });
 
   const runUrl = io.env.GITHUB_SERVER_URL && io.env.GITHUB_RUN_ID ? `${io.env.GITHUB_SERVER_URL}/${repo}/actions/runs/${io.env.GITHUB_RUN_ID}` : undefined;
-  const reportInput = { files, gate, previewsWritten, truncated, hiddenAnnotations: plan.hidden, ...(runUrl ? { runUrl } : {}) };
+  const reportInput = { files, gate, previewsWritten, truncated, previewsDisabled: !inputs.previews, hiddenAnnotations: plan.hidden, ...(runUrl ? { runUrl } : {}) };
   writeJobSummary(io, buildReport(reportInput, SUMMARY_BUDGET));
   emitAnnotations(io, plan.emit);
   try {

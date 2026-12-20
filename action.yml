@@ -37,6 +37,10 @@ inputs:
     description: 'true | false. Also run the visual-spec style rules (findings are info). Needs AniMark MCP 2.1.0 or a newer backend; on an older one the diagrams are reported as not checked.'
     required: false
     default: 'false'
+  previews:
+    description: 'true | false. false renders no before/after previews (no render_diagram requests, preview_dir stays empty), which saves requests on the rate limited public endpoint.'
+    required: false
+    default: 'true'
   locale:
     description: 'en | zh-CN. Language of the text inside rendered previews. Sent only when set; the server default is en.'
     required: false
@@ -53,12 +57,14 @@ outputs:
     description: 'Number of error diagnostics in head revisions.'
   warning_count:
     description: 'Number of warning diagnostics in head revisions.'
+  info_count:
+    description: 'Number of info diagnostics in head revisions (never counted by fail_on).'
   unchecked_count:
     description: 'Number of diagrams that could not be (fully) checked.'
   gate_passed:
     description: "'true' or 'false'."
   preview_dir:
-    description: 'Directory with rendered before/after SVG and PNG files (empty when nothing was rendered, e.g. with comment_mode off).'
+    description: 'Directory with rendered before/after SVG and PNG files (empty when nothing was rendered, e.g. with previews: false).'
 
 runs:
   using: 'node24'
