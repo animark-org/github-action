@@ -57,6 +57,6 @@ describe("README", () => {
 
   it("no longer promises a higher quota for api_key", () => {
     for (const text of [readme, action]) expect(text).not.toMatch(/higher[- ]quota/i);
-    expect(action).toMatch(/Token for a private animark-runner/);
+    expect(action).toMatch(/private animark-runner/);
   });
 });

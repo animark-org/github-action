@@ -51,6 +51,39 @@ describe("McpClient", () => {
     await expect(validate({ code: "FORBIDDEN" })).rejects.toMatchObject({ kind: "auth", message: expect.stringContaining("ANIMARK_API_KEY") });
   });
 
+  it("explains the 429 and 401 codes of the public endpoint (animark-web quota.ts bodies)", async () => {
+    const reply = (status: number, body: unknown) => vi.fn(async () => json(body, status, { "Retry-After": "7" }));
+    // anonymous: retried per Retry-After, then points at ANIMARK_API_KEY
+    const sleep = vi.fn(noSleep);
+    const anon = reply(429, { code: "anonymous_ip_limit", scope: "anonymous", plan: null, retryAfter: 7, upgradeUrl: "https://www.animark.org/pricing" });
+    await expect(client(anon, sleep).validate("flowchart")).rejects.toMatchObject({ kind: "rate-limit", message: expect.stringContaining("ANIMARK_API_KEY") });
+    expect(anon).toHaveBeenCalledTimes(4);
+    // plan quota is a per-minute rate: retried like the anonymous one, then reported with plan and upgrade link
+    const quota = reply(429, { error: { code: -32000, message: "x" }, code: "plan_quota_exhausted", scope: "key", plan: "free", retryAfter: 7, upgradeUrl: "https://www.animark.org/pricing" });
+    const sleepQuota = vi.fn(noSleep);
+    await expect(client(quota, sleepQuota).validate("flowchart")).rejects.toMatchObject({
+      kind: "quota",
+      message: expect.stringMatching(/Free plan.*https:\/\/www\.animark\.org\/pricing/),
+    });
+    expect(quota).toHaveBeenCalledTimes(4);
+    expect(sleepQuota.mock.calls.map((c) => (c as unknown[])[0])).toEqual([7000, 7000, 7000]);
+    // a retry that succeeds
+    const recovers = vi.fn(ok).mockImplementationOnce(async () => json({ code: "plan_quota_exhausted", plan: "pro" }, 429, { "Retry-After": "2" }));
+    await expect(client(recovers).validate("flowchart")).resolves.toMatchObject({ valid: true });
+    // hostile upgradeUrl / plan are not echoed
+    const hostile = reply(429, { code: "plan_quota_exhausted", plan: "x`](evil)", upgradeUrl: "javascript:alert(1)" });
+    const err = await client(hostile).validate("flowchart").catch((e: Error) => e);
+    expect((err as Error).message).toContain("https://www.animark.org/pricing");
+    expect((err as Error).message).not.toMatch(/evil|javascript/);
+    // invalid key: not retried
+    const bad = reply(401, { code: "invalid_api_key", scope: "key", plan: null });
+    await expect(client(bad).validate("flowchart")).rejects.toMatchObject({ kind: "auth", message: expect.stringMatching(/ANIMARK_API_KEY.*generate a new key/) });
+    expect(bad).toHaveBeenCalledTimes(1);
+    // no readable code: the generic hint stays
+    await expect(client(reply(429, "slow down")).validate("flowchart")).rejects.toMatchObject({ kind: "rate-limit", message: expect.stringContaining("Change fewer diagrams per pull request") });
+    await expect(client(reply(401, {})).validate("flowchart")).rejects.toMatchObject({ kind: "auth", message: expect.stringContaining("HTTP 401") });
+  });
+
   it("maps 402 and plan codes to a pricing hint without retrying", async () => {
     const fetchImpl = vi.fn(async () => json({}, 402));
     await expect(client(fetchImpl).validate("flowchart")).rejects.toMatchObject({ kind: "plan", message: expect.stringContaining("https://www.animark.org/pricing") });

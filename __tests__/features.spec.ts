@@ -238,10 +238,9 @@ describe("rate limit", () => {
     await go(h);
     const body = h.posted[0]?.body ?? "";
     expect(body).toMatch(/per IP address/);
-    expect(body).toMatch(/ignores api_key/);
     expect(body).toMatch(/share IP addresses/);
     for (const option of [/fewer diagrams per pull request/, /on_service_error: pass/, /private animark-runner/]) expect(body).toMatch(option);
-    expect(body).not.toMatch(/higher quota|ANIMARK_API_KEY/);
+    expect(body).not.toMatch(/higher quota|ignores api_key/);
     expect(h.io.lines.join("\n")).not.toMatch(/higher quota/);
   });
 
@@ -251,6 +250,24 @@ describe("rate limit", () => {
     const body = h.posted[0]?.body ?? "";
     const top = body.slice(0, body.indexOf("### "));
     expect(top).toContain("⏱️ The public AniMark endpoint limits requests per IP address");
+  });
+
+  it("a plan quota that stays exhausted is unchecked: it fails the gate, and passes with on_service_error: pass", async () => {
+    const quota = async () => json({ code: "plan_quota_exhausted", scope: "key", plan: "free", upgradeUrl: "https://www.animark.org/pricing" }, 429, { "Retry-After": "1" });
+    const run1 = async (inputs: Record<string, string>) => {
+      const h = harness({ ...world({ "d.animark": { after: "flowchart" } }), mcp: quota }, inputs);
+      const code = await go(h);
+      return { h, code };
+    };
+    const failed = await run1({});
+    expect(failed.code).toBe(1);
+    expect(failed.h.outputs()).toMatchObject({ gate_passed: "false", unchecked_count: "1" });
+    expect(failed.h.posted[0]?.body).toMatch(/Free plan.*https:\/\/www\.animark\.org\/pricing/);
+    expect(failed.h.posted[0]?.body).not.toContain("per IP address");
+    const passed = await run1({ INPUT_ON_SERVICE_ERROR: "pass" });
+    expect(passed.code).toBe(0);
+    expect(passed.h.outputs()).toMatchObject({ gate_passed: "true", unchecked_count: "1" });
+    expect(passed.h.io.lines.join("\n")).toContain("[ANIMARK_UNCHECKED]");
   });
 
   it("adds no hint without a rate limit", async () => {

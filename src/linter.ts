@@ -22,7 +22,7 @@ export type UncheckedKind = McpErrorKind | "style-unsupported";
 export const STYLE_UNSUPPORTED_MESSAGE = "Style checks were skipped: the backend does not support them (they need AniMark MCP 2.1.0 or a newer backend). Other checks ran.";
 
 /** The service, not the diagram, was the reason. Configuration, plan and download problems stay failures. */
-const SERVICE_KINDS: readonly UncheckedKind[] = ["timeout", "network", "rate-limit", "server", "bad-response", "style-unsupported"];
+const SERVICE_KINDS: readonly UncheckedKind[] = ["timeout", "network", "rate-limit", "quota", "server", "bad-response", "style-unsupported"];
 export const isServiceFailure = (kind: UncheckedKind | undefined): boolean => kind !== undefined && SERVICE_KINDS.includes(kind);
 
 /** Diagram types `lint_architecture` supports; asking for any other type only spends a request. */
