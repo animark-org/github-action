@@ -2,7 +2,7 @@
   "name": "@animark-org/github-action",
   "version": "1.1.0",
   "private": true,
-  "description": "Pull request diagram diff and architecture lint gate for AniMark",
+  "description": "Pull request diagram diff and architecture lint gate for Animark",
   "author": "Animark Ops",
   "homepage": "https://www.animark.org",
   "repository": {

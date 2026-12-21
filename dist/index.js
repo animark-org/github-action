@@ -103,9 +103,9 @@ var PLAN_MESSAGES = {
   FREE_PROJECT_LIMIT_REACHED: `The free plan project limit has been reached. Upgrade at ${PRICING_URL} or use another API key.`,
   TEAM_SUBSCRIPTION_REQUIRED: `This API key needs an active team subscription. See ${PRICING_URL}.`
 };
-var RATE_LIMIT_HINT = "The public AniMark endpoint limits requests per IP address, and GitHub-hosted runners share IP addresses. Change fewer diagrams per pull request, set on_service_error: pass, or run a private animark-runner (api_url, self-hosted runner).";
-var RATE_LIMIT_MESSAGE = `Rate limited by the AniMark service (HTTP 429). ${RATE_LIMIT_HINT}`;
-var ANONYMOUS_RATE_LIMIT_MESSAGE = "Rate limited by the AniMark service (HTTP 429): no API key was sent, so the public endpoint counts requests per IP address (60 per minute) and hosted runners share addresses. Create an API key, store it as the ANIMARK_API_KEY secret and pass it as `api_key: ${{ secrets.ANIMARK_API_KEY }}`: requests are then counted per account and plan instead.";
+var RATE_LIMIT_HINT = "The public Animark endpoint limits requests per IP address, and GitHub-hosted runners share IP addresses. Change fewer diagrams per pull request, set on_service_error: pass, or run a private animark-runner (api_url, self-hosted runner).";
+var RATE_LIMIT_MESSAGE = `Rate limited by the Animark service (HTTP 429). ${RATE_LIMIT_HINT}`;
+var ANONYMOUS_RATE_LIMIT_MESSAGE = "Rate limited by the Animark service (HTTP 429): no API key was sent, so the public endpoint counts requests per IP address (60 per minute) and hosted runners share addresses. Create an API key, store it as the ANIMARK_API_KEY secret and pass it as `api_key: ${{ secrets.ANIMARK_API_KEY }}`: requests are then counted per account and plan instead.";
 var INVALID_KEY_MESSAGE = "The service rejected the API key (HTTP 401, invalid_api_key). Check the ANIMARK_API_KEY secret, or generate a new key and update the secret.";
 function errorBody(text) {
   const root = parseJson(text);
@@ -122,7 +122,7 @@ var PLAN_LABEL = { free: "Free", pro: "Pro", team: "Team" };
 function quotaMessage(body) {
   const plan = body.plan ? PLAN_LABEL[body.plan.toLowerCase()] : void 0;
   const upgrade = body.upgradeUrl && /^https:\/\/[^\s()<>|]+$/.test(body.upgradeUrl) ? body.upgradeUrl : PRICING_URL;
-  return `Rate limited by the AniMark service (HTTP 429, plan_quota_exhausted): ${plan ? `the ${plan} plan's` : "the API key's plan"} request limit per minute is reached. Upgrade at ${upgrade} for a higher limit.`;
+  return `Rate limited by the Animark service (HTTP 429, plan_quota_exhausted): ${plan ? `the ${plan} plan's` : "the API key's plan"} request limit per minute is reached. Upgrade at ${upgrade} for a higher limit.`;
 }
 var McpError = class extends Error {
   constructor(kind, message) {
@@ -256,7 +256,7 @@ var McpClient = class {
     const result = await this.request("tools/call", { name: tool, arguments: args });
     const data = result.structuredContent;
     if (!data || typeof data !== "object") throw new McpError("bad-response", "The endpoint did not return an MCP tool result.");
-    if (result.isError) throw new McpError("server", "The AniMark service could not process the diagram.");
+    if (result.isError) throw new McpError("server", "The Animark service could not process the diagram.");
     return { data, content: Array.isArray(result.content) ? result.content : [] };
   }
   async request(method, params) {
@@ -302,7 +302,7 @@ var McpClient = class {
       const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
       return {
         retryable: true,
-        error: timedOut ? new McpError("timeout", `The AniMark service did not answer within ${timeoutMs / 1e3}s.`) : new McpError("network", `Cannot reach the AniMark service (${redact(e instanceof Error ? e.message : String(e))}).`)
+        error: timedOut ? new McpError("timeout", `The Animark service did not answer within ${timeoutMs / 1e3}s.`) : new McpError("network", `Cannot reach the Animark service (${redact(e instanceof Error ? e.message : String(e))}).`)
       };
     }
     const planCode = Object.keys(PLAN_MESSAGES).find((c) => text.includes(c));
@@ -317,12 +317,12 @@ var McpClient = class {
     if (res.status === 403 && text.includes("SSO_REQUIRED")) return { retryable: false, error: new McpError("auth", SSO_REQUIRED_MESSAGE) };
     if (res.status === 401 || res.status === 403) return { retryable: false, error: new McpError("auth", `The service rejected the request (HTTP ${res.status}). ${KEY_HINT}`) };
     if (res.status === 413) return { retryable: false, error: new McpError("too-large", "The service rejected the diagram as too large (HTTP 413).") };
-    if (res.status === 400 || res.status === 422) return { retryable: false, error: new McpError("rejected", `The AniMark service rejected the request (HTTP ${res.status}).`) };
-    if (!res.ok) return { retryable: res.status >= 500, error: new McpError("server", `The AniMark service returned HTTP ${res.status}.`) };
+    if (res.status === 400 || res.status === 422) return { retryable: false, error: new McpError("rejected", `The Animark service rejected the request (HTTP ${res.status}).`) };
+    if (!res.ok) return { retryable: res.status >= 500, error: new McpError("server", `The Animark service returned HTTP ${res.status}.`) };
     const rpc = rpcMessage(text, res.headers.get("content-type") ?? "", id);
     if (rpc?.error) {
       const kind = rpc.error.code === -32601 || rpc.error.code === -32602 ? "rejected" : "server";
-      return { retryable: false, error: new McpError(kind, `The AniMark service reported: ${rpc.error.message ?? "unknown error"}`) };
+      return { retryable: false, error: new McpError(kind, `The Animark service reported: ${rpc.error.message ?? "unknown error"}`) };
     }
     if (!rpc?.result || typeof rpc.result !== "object") return { retryable: false, error: new McpError("bad-response", "The endpoint did not return an MCP tool result.") };
     return { result: rpc.result };
@@ -400,7 +400,7 @@ function header(input) {
   const { gate, files } = input;
   const out = [
     COMMENT_MARKER,
-    "## AniMark architecture diff",
+    "## Animark architecture diff",
     "",
     "| Gate | Changed diagrams | Errors | Warnings |",
     "|---|---|---|---|",
@@ -673,7 +673,7 @@ function readInputs(io2) {
 }
 
 // src/linter.ts
-var STYLE_UNSUPPORTED_MESSAGE = "Style checks were skipped: the backend does not support them (they need AniMark MCP 2.1.0 or a newer backend). Other checks ran.";
+var STYLE_UNSUPPORTED_MESSAGE = "Style checks were skipped: the backend does not support them (they need Animark MCP 2.1.0 or a newer backend). Other checks ran.";
 var SERVICE_KINDS = ["timeout", "network", "rate-limit", "quota", "server", "bad-response", "style-unsupported"];
 var isServiceFailure = (kind) => kind !== void 0 && SERVICE_KINDS.includes(kind);
 var LINTABLE = /* @__PURE__ */ new Set(["architecture", "component", "deployment", "flowchart"]);
@@ -753,7 +753,7 @@ function planAnnotations(all, reserve) {
   if (hidden > 0) {
     emit.push({
       level: "warning",
-      message: `AniMark: ${hidden} more finding(s) not shown as annotations (GitHub shows at most 10 errors and 10 warnings per step); see the pull request comment or job summary.`
+      message: `Animark: ${hidden} more finding(s) not shown as annotations (GitHub shows at most 10 errors and 10 warnings per step); see the pull request comment or job summary.`
     });
   }
   return { emit, hidden };
@@ -814,7 +814,7 @@ async function run({ io: io2, fetch: fetchImpl, sleep }) {
   const eventPath = io2.env.GITHUB_EVENT_PATH;
   const pr = parsePullRequestEvent(io2.env.GITHUB_EVENT_NAME, eventPath ? JSON.parse(readFileSync(eventPath, "utf8")) : null);
   if (!pr) {
-    annotate(io2, "notice", "AniMark only checks pull_request and pull_request_target events; nothing to do.");
+    annotate(io2, "notice", "Animark only checks pull_request and pull_request_target events; nothing to do.");
     setOutputs(io2, { changed: 0, errors: 0, warnings: 0, infos: 0, unchecked: 0, passed: true, previewDir: "" });
     return 0;
   }
@@ -863,7 +863,7 @@ async function run({ io: io2, fetch: fetchImpl, sleep }) {
     annotate(io2, "warning", `Could not write the pull request comment (${e.message}). Grant "pull-requests: write"; the report is in the job summary.`);
   }
   if (gate.gatePassed) return 0;
-  annotate(io2, "error", `AniMark gate failed (fail_on: ${inputs.failOn}): ${gate.errorCount} error(s), ${gate.warningCount} warning(s), ${gate.uncheckedCount} unchecked diagram(s).`);
+  annotate(io2, "error", `Animark gate failed (fail_on: ${inputs.failOn}): ${gate.errorCount} error(s), ${gate.warningCount} warning(s), ${gate.uncheckedCount} unchecked diagram(s).`);
   return 1;
 }
 function renderableSides(change, check) {
@@ -882,7 +882,7 @@ run({ io, fetch: globalThis.fetch, sleep: (ms) => new Promise((resolve) => setTi
     process.exitCode = code2;
   },
   (e) => {
-    annotate(io, "error", `AniMark action failed: ${e instanceof Error ? e.message : String(e)}`);
+    annotate(io, "error", `Animark action failed: ${e instanceof Error ? e.message : String(e)}`);
     process.exitCode = 1;
   }
 );

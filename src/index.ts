@@ -8,7 +8,7 @@ run({ io, fetch: globalThis.fetch, sleep: (ms) => new Promise((resolve) => setTi
     process.exitCode = code;
   },
   (e: unknown) => {
-    annotate(io, "error", `AniMark action failed: ${e instanceof Error ? e.message : String(e)}`);
+    annotate(io, "error", `Animark action failed: ${e instanceof Error ? e.message : String(e)}`);
     process.exitCode = 1;
   },
 );

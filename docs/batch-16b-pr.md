@@ -7,7 +7,7 @@ default, `on_service_error` defaults to `fail`, no existing input changes its de
 
 | | Default | Behaviour |
 |---|---|---|
-| `style` | `false` | `true` sends `style: true` to `validate_dsl`. Backend support is probed with `tools/list` (`validate_dsl.inputSchema.properties.style`), once per run. An older backend is **not** sent the argument; the diagram is reported as *not checked* with "needs AniMark MCP 2.1.0 or a newer backend". Other checks and previews still run. With `false` the request carries no `style` key and no probe is made. |
+| `style` | `false` | `true` sends `style: true` to `validate_dsl`. Backend support is probed with `tools/list` (`validate_dsl.inputSchema.properties.style`), once per run. An older backend is **not** sent the argument; the diagram is reported as *not checked* with "needs Animark MCP 2.1.0 or a newer backend". Other checks and previews still run. With `false` the request carries no `style` key and no probe is made. |
 | `locale` | `en` (not sent) | `en` or `zh-CN` (the server's `z.enum`; `zh-TW` is rejected at input time). Sent to `render_diagram` only when set. If the backend rejects it (HTTP 400/422, JSON-RPC -32601/-32602) the render is retried once without it, and the rest of the run stops sending it. |
 | `on_service_error` | `fail` | `pass`: diagrams unchecked because of the service (timeout, network, 429, 5xx / server-reported error, bad response, style unsupported) do not fail the gate. |
 | `previews` | `true` | `false` renders no previews: no `render_diagram` requests, `preview_dir` empty. |
@@ -53,7 +53,7 @@ in `action.yml` and README.
 Still workflow commands, no Checks API, no new permission. Annotations from the whole run are collected and emitted
 errors first, then warnings, then notices: at most 10 each, with a slot held back for the gate verdict (`::error`) and
 for a "could not comment" warning. When findings do not fit, the last annotation is a warning
-"AniMark: N more finding(s) not shown as annotations ...", and the comment and job summary carry the same note. The
+"Animark: N more finding(s) not shown as annotations ...", and the comment and job summary carry the same note. The
 comment and summary always list every finding.
 
 ## Tests

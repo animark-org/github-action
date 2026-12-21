@@ -13,7 +13,7 @@ export interface ActionsIo {
 
 export const getInput = (io: ActionsIo, name: string): string => (io.env[`INPUT_${name.replace(/ /g, "_").toUpperCase()}`] ?? "").trim();
 
-/** Last line of defence for log lines, annotations, summaries and comments: AniMark keys and bearer credentials. */
+/** Last line of defence for log lines, annotations, summaries and comments: Animark keys and bearer credentials. */
 export function redact(s: string): string {
   return s.replace(/\bamk_[A-Za-z0-9_-]{4,}/g, "***").replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer ***");
 }

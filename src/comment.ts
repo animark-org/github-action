@@ -132,7 +132,7 @@ function header(input: ReportInput): string {
   const { gate, files } = input;
   const out = [
     COMMENT_MARKER,
-    "## AniMark architecture diff",
+    "## Animark architecture diff",
     "",
     "| Gate | Changed diagrams | Errors | Warnings |",
     "|---|---|---|---|",

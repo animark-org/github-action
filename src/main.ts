@@ -48,7 +48,7 @@ export async function run({ io, fetch: fetchImpl, sleep }: Deps): Promise<number
   const eventPath = io.env.GITHUB_EVENT_PATH;
   const pr = parsePullRequestEvent(io.env.GITHUB_EVENT_NAME, eventPath ? JSON.parse(readFileSync(eventPath, "utf8")) : null);
   if (!pr) {
-    annotate(io, "notice", "AniMark only checks pull_request and pull_request_target events; nothing to do.");
+    annotate(io, "notice", "Animark only checks pull_request and pull_request_target events; nothing to do.");
     setOutputs(io, { changed: 0, errors: 0, warnings: 0, infos: 0, unchecked: 0, passed: true, previewDir: "" });
     return 0;
   }
@@ -106,7 +106,7 @@ export async function run({ io, fetch: fetchImpl, sleep }: Deps): Promise<number
   }
 
   if (gate.gatePassed) return 0;
-  annotate(io, "error", `AniMark gate failed (fail_on: ${inputs.failOn}): ${gate.errorCount} error(s), ${gate.warningCount} warning(s), ${gate.uncheckedCount} unchecked diagram(s).`);
+  annotate(io, "error", `Animark gate failed (fail_on: ${inputs.failOn}): ${gate.errorCount} error(s), ${gate.warningCount} warning(s), ${gate.uncheckedCount} unchecked diagram(s).`);
   return 1;
 }
 

@@ -11,11 +11,11 @@ inputs:
     required: false
     default: ${{ github.token }}
   api_url:
-    description: 'AniMark stateless MCP endpoint (https only).'
+    description: 'Animark stateless MCP endpoint (https only).'
     required: false
     default: 'https://www.animark.org/api/mcp'
   api_key:
-    description: 'AniMark API key (amk_...), sent as a Bearer token to api_url. Recommended on the public endpoint: without a key requests are limited per IP address (60 per minute); with a valid key they are counted per account and plan. For a private animark-runner, use the runner token. Store it as the ANIMARK_API_KEY secret.'
+    description: 'Animark API key (amk_...), sent as a Bearer token to api_url. Recommended on the public endpoint: without a key requests are limited per IP address (60 per minute); with a valid key they are counted per account and plan. For a private animark-runner, use the runner token. Store it as the ANIMARK_API_KEY secret.'
     required: false
   files:
     description: 'Comma or newline separated globs of diagram files. Prefix with ! to exclude.'
@@ -34,7 +34,7 @@ inputs:
     required: false
     default: 'light'
   style:
-    description: 'true | false. Also run the visual-spec style rules (findings are info). Needs AniMark MCP 2.1.0 or a newer backend; on an older one the diagrams are reported as not checked.'
+    description: 'true | false. Also run the visual-spec style rules (findings are info). Needs Animark MCP 2.1.0 or a newer backend; on an older one the diagrams are reported as not checked.'
     required: false
     default: 'false'
   previews:

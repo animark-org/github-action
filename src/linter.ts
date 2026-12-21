@@ -19,7 +19,7 @@ export interface Diagnostic {
 /** A check that ran only partly: the style rules were requested but the backend cannot run them. */
 export type UncheckedKind = McpErrorKind | "style-unsupported";
 
-export const STYLE_UNSUPPORTED_MESSAGE = "Style checks were skipped: the backend does not support them (they need AniMark MCP 2.1.0 or a newer backend). Other checks ran.";
+export const STYLE_UNSUPPORTED_MESSAGE = "Style checks were skipped: the backend does not support them (they need Animark MCP 2.1.0 or a newer backend). Other checks ran.";
 
 /** The service, not the diagram, was the reason. Configuration, plan and download problems stay failures. */
 const SERVICE_KINDS: readonly UncheckedKind[] = ["timeout", "network", "rate-limit", "quota", "server", "bad-response", "style-unsupported"];
@@ -163,7 +163,7 @@ export function planAnnotations(all: readonly PlannedAnnotation[], reserve: { er
   if (hidden > 0) {
     emit.push({
       level: "warning",
-      message: `AniMark: ${hidden} more finding(s) not shown as annotations (GitHub shows at most 10 errors and 10 warnings per step); see the pull request comment or job summary.`,
+      message: `Animark: ${hidden} more finding(s) not shown as annotations (GitHub shows at most 10 errors and 10 warnings per step); see the pull request comment or job summary.`,
     });
   }
   return { emit, hidden };
