@@ -1,4 +1,4 @@
-# AniMark Architecture Diff & Lint
+# Animark Architecture Diff & Lint
 
 A GitHub Action that reviews diagrams-as-code (`.animark`, `.amk`) in pull requests:
 
@@ -12,7 +12,7 @@ No checkout is needed: files are read through the GitHub API, and no code from t
 `.github/workflows/animark.yml`:
 
 ```yaml
-name: AniMark
+name: Animark
 
 on:
   pull_request:
@@ -49,7 +49,7 @@ jobs:
           path: ${{ steps.animark.outputs.preview_dir }}
 ```
 
-## Connecting to AniMark
+## Connecting to Animark
 
 The diagram source of changed files is sent to the endpoint in `api_url`, which does the parsing, linting and
 rendering. Choose one of two modes.
@@ -57,7 +57,7 @@ rendering. Choose one of two modes.
 ### SaaS (default)
 
 `api_url` defaults to the public endpoint. It works without configuration, but then requests are limited per IP
-address, and GitHub-hosted runners share addresses. **Create an AniMark API key (`amk_...`), store it as the repository
+address, and GitHub-hosted runners share addresses. **Create an Animark API key (`amk_...`), store it as the repository
 secret `ANIMARK_API_KEY` and pass it as `api_key`**: the endpoint then counts requests per account and plan, regardless
 of the runner's IP. See [Rate limits](#rate-limits).
 
@@ -99,12 +99,12 @@ jobs:
 |---|---|---|
 | `github_token` | `${{ github.token }}` | Reads PR files and writes the comment. |
 | `api_url` | `https://www.animark.org/api/mcp` | Stateless MCP endpoint. Must be `https` (`http` is accepted for localhost only). |
-| `api_key` | (none) | Sent as `Authorization: Bearer` to `api_url`. On the public endpoint an AniMark API key (`amk_...`, recommended, secret `ANIMARK_API_KEY`) is counted per account and plan; without one the limit is per IP address. A private `animark-runner` takes its own token. |
+| `api_key` | (none) | Sent as `Authorization: Bearer` to `api_url`. On the public endpoint an Animark API key (`amk_...`, recommended, secret `ANIMARK_API_KEY`) is counted per account and plan; without one the limit is per IP address. A private `animark-runner` takes its own token. |
 | `files` | `**/*.animark,**/*.amk` | Comma or newline separated globs (`*`, `**`, `?`, `{a,b}`). Prefix with `!` to exclude. |
 | `fail_on` | `error` | `error`, `warning` or `none`. |
 | `comment_mode` | `always` | `always`, `changes_only` (no new comment when no diagram changed; an existing one is still refreshed) or `off`. |
 | `theme` | `light` | `light` or `dark` previews. |
-| `style` | `false` | `true` also runs the visual-spec style rules (findings are `info` and never fail the gate). Off by default so that existing workflows see no new findings after upgrading. Needs AniMark MCP 2.1.0 or a newer backend; see [Style checks](#style-checks). |
+| `style` | `false` | `true` also runs the visual-spec style rules (findings are `info` and never fail the gate). Off by default so that existing workflows see no new findings after upgrading. Needs Animark MCP 2.1.0 or a newer backend; see [Style checks](#style-checks). |
 | `previews` | `true` | `false` renders no Before / After previews: no `render_diagram` requests are sent and `preview_dir` stays empty. Saves requests on the rate limited public endpoint. |
 | `locale` | `en` | `en` or `zh-CN`: language of the text inside previews. Sent only when set; a backend that rejects it is retried without it. |
 | `on_service_error` | `fail` | `fail` or `pass`: whether diagrams that could not be checked because of the service (timeout, rate limit, 5xx) fail the gate. `fail` is the safe default; `pass` trades certainty for availability. See [Gate and branch protection](#gate-and-branch-protection) and [Rate limits](#rate-limits). |
@@ -146,7 +146,7 @@ itself (parse errors, too large), a failed download, and misconfiguration (`401`
 
 `style: true` calls `validate_dsl` with `style: true`. The action first asks the backend (`tools/list`, once per run)
 whether it supports the option, because an older backend would ignore it and the result would look like "no style
-problems". If it does not, the diagram is reported as not checked and the message says that AniMark MCP 2.1.0 or a
+problems". If it does not, the diagram is reported as not checked and the message says that Animark MCP 2.1.0 or a
 newer backend is required. With the default `style: false` the request carries no `style` argument and no extra
 request is made.
 
@@ -166,7 +166,7 @@ suppressed, so review changes that add them.
 ## What the comment can show
 
 GitHub removes inline SVG and `data:` images from comments. The **Visual Diagram Diff** section therefore links to
-animated Before / After previews in AniMark Studio and shows the changed source lines. Upload `preview_dir` to keep
+animated Before / After previews in Animark Studio and shows the changed source lines. Upload `preview_dir` to keep
 the image files. Very long diagrams get no preview link. When a report would exceed 58,000 characters, the largest
 previews are replaced by a structural summary and diagnostics are kept.
 

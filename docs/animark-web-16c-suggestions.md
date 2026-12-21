@@ -10,7 +10,7 @@ Do this only after `v1.1.0` and the `v1` tag are published (`docs/RELEASE.md`), 
 ## A. Corrections (the page says something that is now wrong or stale)
 
 - [ ] **#7 `api_key` description** (`github-action.ts:75`: "the public endpoint ignores it"). It no longer does. Replace
-      with: "AniMark API key (`amk_...`) sent as a Bearer token. Recommended on the public endpoint: without a key requests
+      with: "Animark API key (`amk_...`) sent as a Bearer token. Recommended on the public endpoint: without a key requests
       are limited per IP address (60 per minute); with a valid key they are counted per account and plan. A private
       `animark-runner` takes its own token. Store it as the `ANIMARK_API_KEY` secret."
 - [ ] **#6 Main example**: add `api_key: ${{ secrets.ANIMARK_API_KEY }}` (not commented out) and `style: true` as in the README.

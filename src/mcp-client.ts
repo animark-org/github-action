@@ -1,4 +1,4 @@
-// Stateless client for the AniMark MCP endpoint: one tool call = one JSON-RPC `tools/call` POST.
+// Stateless client for the Animark MCP endpoint: one tool call = one JSON-RPC `tools/call` POST.
 // Parsing, linting and rendering all happen on the server.
 import { redact } from "./actions-io";
 import type { Locale, Theme } from "./inputs";
@@ -17,10 +17,10 @@ const PLAN_MESSAGES: Record<string, string> = {
 
 /** Shown when a 429 carries no readable `code`. Without an API key the public endpoint counts per IP address; hosted runners share addresses. */
 export const RATE_LIMIT_HINT =
-  "The public AniMark endpoint limits requests per IP address, and GitHub-hosted runners share IP addresses. Change fewer diagrams per pull request, set on_service_error: pass, or run a private animark-runner (api_url, self-hosted runner).";
-const RATE_LIMIT_MESSAGE = `Rate limited by the AniMark service (HTTP 429). ${RATE_LIMIT_HINT}`;
+  "The public Animark endpoint limits requests per IP address, and GitHub-hosted runners share IP addresses. Change fewer diagrams per pull request, set on_service_error: pass, or run a private animark-runner (api_url, self-hosted runner).";
+const RATE_LIMIT_MESSAGE = `Rate limited by the Animark service (HTTP 429). ${RATE_LIMIT_HINT}`;
 const ANONYMOUS_RATE_LIMIT_MESSAGE =
-  "Rate limited by the AniMark service (HTTP 429): no API key was sent, so the public endpoint counts requests per IP address (60 per minute) and hosted runners share addresses. Create an API key, store it as the ANIMARK_API_KEY secret and pass it as `api_key: ${{ secrets.ANIMARK_API_KEY }}`: requests are then counted per account and plan instead.";
+  "Rate limited by the Animark service (HTTP 429): no API key was sent, so the public endpoint counts requests per IP address (60 per minute) and hosted runners share addresses. Create an API key, store it as the ANIMARK_API_KEY secret and pass it as `api_key: ${{ secrets.ANIMARK_API_KEY }}`: requests are then counted per account and plan instead.";
 const INVALID_KEY_MESSAGE =
   "The service rejected the API key (HTTP 401, invalid_api_key). Check the ANIMARK_API_KEY secret, or generate a new key and update the secret.";
 
@@ -46,7 +46,7 @@ const PLAN_LABEL: Record<string, string> = { free: "Free", pro: "Pro", team: "Te
 function quotaMessage(body: { plan?: string; upgradeUrl?: string }): string {
   const plan = body.plan ? PLAN_LABEL[body.plan.toLowerCase()] : undefined;
   const upgrade = body.upgradeUrl && /^https:\/\/[^\s()<>|]+$/.test(body.upgradeUrl) ? body.upgradeUrl : PRICING_URL;
-  return `Rate limited by the AniMark service (HTTP 429, plan_quota_exhausted): ${plan ? `the ${plan} plan's` : "the API key's plan"} request limit per minute is reached. Upgrade at ${upgrade} for a higher limit.`;
+  return `Rate limited by the Animark service (HTTP 429, plan_quota_exhausted): ${plan ? `the ${plan} plan's` : "the API key's plan"} request limit per minute is reached. Upgrade at ${upgrade} for a higher limit.`;
 }
 
 export type McpErrorKind = "config" | "too-large" | "timeout" | "network" | "rate-limit" | "quota" | "plan" | "auth" | "server" | "bad-response" | "rejected";
@@ -281,7 +281,7 @@ export class McpClient {
     const result = await this.request("tools/call", { name: tool, arguments: args });
     const data = result.structuredContent;
     if (!data || typeof data !== "object") throw new McpError("bad-response", "The endpoint did not return an MCP tool result.");
-    if (result.isError) throw new McpError("server", "The AniMark service could not process the diagram.");
+    if (result.isError) throw new McpError("server", "The Animark service could not process the diagram.");
     return { data: data as Record<string, unknown>, content: Array.isArray(result.content) ? (result.content as ToolReply["content"]) : [] };
   }
 
@@ -331,8 +331,8 @@ export class McpClient {
       return {
         retryable: true,
         error: timedOut
-          ? new McpError("timeout", `The AniMark service did not answer within ${timeoutMs / 1000}s.`)
-          : new McpError("network", `Cannot reach the AniMark service (${redact(e instanceof Error ? e.message : String(e))}).`),
+          ? new McpError("timeout", `The Animark service did not answer within ${timeoutMs / 1000}s.`)
+          : new McpError("network", `Cannot reach the Animark service (${redact(e instanceof Error ? e.message : String(e))}).`),
       };
     }
     // plan / quota problems can arrive as 402, 403 or 429; retrying never helps
@@ -349,14 +349,14 @@ export class McpClient {
     if (res.status === 403 && text.includes("SSO_REQUIRED")) return { retryable: false, error: new McpError("auth", SSO_REQUIRED_MESSAGE) };
     if (res.status === 401 || res.status === 403) return { retryable: false, error: new McpError("auth", `The service rejected the request (HTTP ${res.status}). ${KEY_HINT}`) };
     if (res.status === 413) return { retryable: false, error: new McpError("too-large", "The service rejected the diagram as too large (HTTP 413).") };
-    if (res.status === 400 || res.status === 422) return { retryable: false, error: new McpError("rejected", `The AniMark service rejected the request (HTTP ${res.status}).`) };
-    if (!res.ok) return { retryable: res.status >= 500, error: new McpError("server", `The AniMark service returned HTTP ${res.status}.`) };
+    if (res.status === 400 || res.status === 422) return { retryable: false, error: new McpError("rejected", `The Animark service rejected the request (HTTP ${res.status}).`) };
+    if (!res.ok) return { retryable: res.status >= 500, error: new McpError("server", `The Animark service returned HTTP ${res.status}.`) };
 
     const rpc = rpcMessage(text, res.headers.get("content-type") ?? "", id) as { result?: RpcResult; error?: { code?: number; message?: string } } | null;
     if (rpc?.error) {
       // -32601 method not found, -32602 invalid params: the backend does not know what was asked.
       const kind = rpc.error.code === -32601 || rpc.error.code === -32602 ? "rejected" : "server";
-      return { retryable: false, error: new McpError(kind, `The AniMark service reported: ${rpc.error.message ?? "unknown error"}`) };
+      return { retryable: false, error: new McpError(kind, `The Animark service reported: ${rpc.error.message ?? "unknown error"}`) };
     }
     if (!rpc?.result || typeof rpc.result !== "object") return { retryable: false, error: new McpError("bad-response", "The endpoint did not return an MCP tool result.") };
     return { result: rpc.result };

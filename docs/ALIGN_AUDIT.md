@@ -149,7 +149,7 @@ README 的「a modified diagram costs up to four requests」（`README.md:155-15
 
 1. **v1.1.0 继续用工作流命令，不引入 Checks API，不新增 `checks: write` 要求。** 理由：只多 10–20 条上限，而 `checks: write` 会破坏 fork PR 和现有 v1 workflow 的零改动升级。
 2. **主动限量并且要说出来**：按严重度排序（error → warning → info），最多输出 10 条 error + 10 条 warning 注释，notice 同样限 10 条（保守取与前两者相同的数）。超出部分不再发命令，而是：
-   - 在最后输出一条汇总注释：`::warning::AniMark: N more finding(s) not shown as annotations (GitHub shows at most 10 errors and 10 warnings per step); see the PR comment or job summary.`（这条本身占一个 warning 名额，所以 warning 实际只发 9 条再加汇总。）
+   - 在最后输出一条汇总注释：`::warning::Animark: N more finding(s) not shown as annotations (GitHub shows at most 10 errors and 10 warnings per step); see the PR comment or job summary.`（这条本身占一个 warning 名额，所以 warning 实际只发 9 条再加汇总。）
    - PR 评论与 job summary 继续列全部诊断（`src/comment.ts` 已如此）。
 3. 样式提示（info）在上限里排最后，避免挤掉 error / warning。
 4. 若以后确有需求，可做成**可选**输入（例如 `annotations: workflow | checks`，默认 workflow），文档注明 `checks: write` 与 fork 限制。不在本批目标内。

@@ -2,6 +2,10 @@
 
 This project follows [Semantic Versioning](https://semver.org/). `v1` is a floating tag that points to the newest `v1.x.y`.
 
+## Unreleased
+
+- 品牌写法统一为 Animark。
+
 ## 1.1.0 (2026-12-21)
 
 Default behaviour is unchanged: with the new inputs left at their defaults, a workflow written for 1.0.x behaves as before

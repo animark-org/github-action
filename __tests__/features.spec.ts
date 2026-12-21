@@ -249,7 +249,7 @@ describe("rate limit", () => {
     await go(h);
     const body = h.posted[0]?.body ?? "";
     const top = body.slice(0, body.indexOf("### "));
-    expect(top).toContain("⏱️ The public AniMark endpoint limits requests per IP address");
+    expect(top).toContain("⏱️ The public Animark endpoint limits requests per IP address");
   });
 
   it("a plan quota that stays exhausted is unchecked: it fails the gate, and passes with on_service_error: pass", async () => {
@@ -349,7 +349,7 @@ describe("annotation limits", () => {
     const h = harness(noisy(12, 12, 12));
     expect(await go(h)).toBe(1);
     expect(lines(h, "::error")).toHaveLength(10); // 9 findings + the gate verdict
-    expect(lines(h, "::error").at(-1)).toContain("AniMark gate failed");
+    expect(lines(h, "::error").at(-1)).toContain("Animark gate failed");
     expect(lines(h, "::warning")).toHaveLength(9); // 8 findings + the summary
     expect(lines(h, "::notice")).toHaveLength(10);
     const summary = lines(h, "::warning").at(-1) ?? "";

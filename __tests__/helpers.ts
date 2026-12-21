@@ -58,7 +58,7 @@ export interface World {
   commentStatus?: number;
   tool?: ToolHandler;
   mcp?: (init?: RequestInit) => Promise<Response>;
-  /** An AniMark backend older than MCP 2.1.0: `tools/list` has no `style`, and the argument is dropped silently. */
+  /** An Animark backend older than MCP 2.1.0: `tools/list` has no `style`, and the argument is dropped silently. */
   legacy?: boolean;
   /** A backend whose strict schema refuses `locale` with JSON-RPC -32602. */
   rejectLocale?: boolean;

@@ -1,4 +1,4 @@
-// The client against a real AniMark MCP endpoint: catches drift in the tool contract.
+// The client against a real Animark MCP endpoint: catches drift in the tool contract.
 // Opt in with ANIMARK_CONTRACT_URL (and ANIMARK_CONTRACT_KEY for a protected runner); skipped otherwise.
 import { describe, expect, it } from "vitest";
 import { McpClient } from "../src/mcp-client";

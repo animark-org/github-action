@@ -105,6 +105,12 @@ describe("sticky comment", () => {
     expect(gh.calls).toEqual(["update 42"]);
   });
 
+  it("updates a comment that carries the old AniMark title, without creating a second one", async () => {
+    const gh = fakeGitHub([{ id: 77, body: `${COMMENT_MARKER}\n## AniMark architecture diff\nold`, user: bot }]);
+    expect(await publishComment(gh, 7, "body", always)).toBe("updated");
+    expect(gh.calls).toEqual(["update 77"]);
+  });
+
   it("leaves a person's copy of the marker alone", async () => {
     const gh = fakeGitHub([{ id: 5, body: `${COMMENT_MARKER}\nfake`, user: { login: "mallory", type: "User" } }]);
     expect(await publishComment(gh, 7, "body", always)).toBe("created");
@@ -151,7 +157,7 @@ describe("end to end", () => {
     const body = h.posted[0]?.body ?? "";
     for (const s of ["**Added**", "**Modified**", "**Deleted**", "**Renamed**"]) expect(body).toContain(s);
     expect(body).not.toContain("README.md");
-    expect(h.summary()).toContain("AniMark architecture diff");
+    expect(h.summary()).toContain("Animark architecture diff");
     expect(h.toolCalls.filter((c) => c.tool === "validate_dsl")).toHaveLength(3); // deleted files are not linted
   });
 });
