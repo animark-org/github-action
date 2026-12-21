@@ -2,7 +2,7 @@
 
 This project follows [Semantic Versioning](https://semver.org/). `v1` is a floating tag that points to the newest `v1.x.y`.
 
-## Unreleased
+## 1.1.1 - 2026-12-21
 
 - 品牌写法统一为 Animark。
 

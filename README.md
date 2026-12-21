@@ -245,7 +245,7 @@ Releases are built by the [release workflow](.github/workflows/release.yml), whi
 workflow, fetch the tag you use and verify it with the [GitHub CLI](https://cli.github.com/):
 
 ```bash
-git clone --depth 1 --branch v1.1.0 https://github.com/animark-org/github-action.git
+git clone --depth 1 --branch v1.1.1 https://github.com/animark-org/github-action.git
 gh attestation verify github-action/dist/index.js --repo animark-org/github-action
 ```
 
