@@ -1,96 +1,95 @@
-# Releasing v1.1.0 (checklist for the maintainer)
+# Releasing (checklist for the maintainer)
 
-Everything below is done by a person with admin rights on `animark-org/github-action`. Nothing here has been done yet:
-the 16c batch only prepares the repository.
+Everything below is done by a person with admin rights on `animark-org/github-action`. `<版本>` stands for the full
+version without the `v` (for example `1.2.3`); the tag is `v<版本>`.
 
-## 0. Before the tag
+## What is automatic and what is not
 
-0. **CHANGELOG date**: the `## 1.1.0 (...)` heading carries the preparation date. Set it to the day you push the tag. If it
-   needs changing, commit that single change to `main` first (its own commit and pull request), then tag that commit.
+- **Automatic:** pushing a full `vX.Y.Z` tag starts `.github/workflows/release.yml`. It checks the tag against
+  `package.json` and `main`, runs typecheck, tests, build and the `dist/` check, attests the build provenance of
+  `dist/index.js`, **creates the GitHub Release** (with generated notes) and **moves the floating major tag** (`v1`, ...)
+  to the same commit, unless a newer `vX.*.*` already exists.
+- **Manual:** publishing to the GitHub Marketplace. The box exists only in the web form of a release; `gh release create`
+  and the API cannot set it. After the workflow has created the Release, edit it on GitHub and tick it (section 3).
+- **Manual:** the preparation pull request before the tag, and the checks after it.
 
-1. Merge the 16c pull request (and make sure the 16b pull request is merged) into `main`.
-2. Check out the merge commit locally and confirm it is what you want to release:
+## 0. Before the tag: the preparation pull request
+
+A release starts from a pull request that contains only the version change, merged into `main` with a merge commit:
+
+1. `package.json` and the root entries of `package-lock.json`: `version` set to `<版本>`.
+2. `CHANGELOG.md`: the `Unreleased` heading becomes `## <版本> - <date of the tag push>` (content unchanged). If the date
+   changes before the tag is pushed, fix it in its own commit and pull request first, then tag that commit.
+3. README examples that pin a version are updated to `v<major>` or `v<版本>`.
+4. `npm ci && npm run typecheck && npm test && npm run build`; commit `dist/` if the build changed it. CI repeats
+   this and fails if `dist/` does not match the sources.
+5. Merge it (CI green, state CLEAN), then on the updated `main`:
    ```bash
    git fetch origin && git checkout main && git pull --ff-only
-   npm ci && npm run typecheck && npm test && npm run build && git diff --exit-code dist/
-   node -p 'require("./package.json").version'   # must print 1.1.0
+   node -p 'require("./package.json").version'   # must print <版本>
    ```
-3. Confirm the repository allows what the release workflow does: Actions are enabled; **Settings → Actions → General →
-   Workflow permissions** does not need changing (the workflow sets its own job permissions); artifact attestations are
-   available because the repository is public.
-4. Confirm `main` has no ruleset that blocks the workflow's force-push of the `v1` tag. Tags are not branches, but a
-   tag ruleset that restricts updates to `v*` would stop it (fix: allow GitHub Actions / the bypass actor, then rerun).
+6. Once per repository, confirm: Actions are enabled; artifact attestations are available (public repository); no tag
+   ruleset restricts creating or updating `v*` tags for GitHub Actions (otherwise allow the bypass actor and rerun).
 
 ## 1. Push the tag
 
 ```bash
-git tag -a v1.1.0 -m "v1.1.0" <sha-of-the-main-merge-commit>
-git push origin v1.1.0
+git tag -a v<版本> -m "v<版本>" <sha-of-the-main-merge-commit>
+git push origin v<版本>
 ```
 
-Only a full `vX.Y.Z` tag triggers the release workflow; the tag must be on `main` and match `package.json`.
+Only a full `vX.Y.Z` tag triggers the workflow; the tag must be on `main` and match `package.json`.
 
-## 2. Check that the release workflow moved `v1`
+## 2. Check the workflow result
 
-1. **Actions → Release → the run for `v1.1.0`** is green. Its steps: version check, typecheck, tests, build, `dist/`
-   check, **Attest build provenance**, create release, move the major tag.
-2. The GitHub release `v1.1.0` exists with generated notes. Edit the notes to paste the 1.1.0 section of `CHANGELOG.md`.
-3. `v1` points at the same commit as `v1.1.0`:
+1. **Actions → Release → the run for `v<版本>`** is green (version check, typecheck, tests, build, `dist/` check,
+   attestation, release, major tag).
+2. The GitHub Release `v<版本>` exists. Edit its notes to paste the `<版本>` section of `CHANGELOG.md`.
+3. The major tag points at the same commit as the release:
    ```bash
-   git ls-remote origin refs/tags/v1 refs/tags/v1.1.0 'refs/tags/v1.1.0^{}'
+   git ls-remote origin refs/tags/v<major> refs/tags/v<版本> 'refs/tags/v<版本>^{}'
    ```
-   `v1` and the peeled `v1.1.0^{}` must show the same SHA. If not, the "Move the major tag" step failed: read its log;
-   as a last resort `git tag -f v1 v1.1.0 && git push -f origin refs/tags/v1`.
-4. The attestation exists and verifies (also the README instructions):
+   `v<major>` and the peeled `v<版本>^{}` must show the same SHA. If not, read the log of "Move the major tag"; as a last
+   resort `git tag -f v<major> v<版本> && git push -f origin refs/tags/v<major>`.
+4. The attestation verifies (also the README instructions):
    ```bash
-   git clone --depth 1 --branch v1.1.0 https://github.com/animark-org/github-action.git /tmp/ga-verify
+   git clone --depth 1 --branch v<版本> https://github.com/animark-org/github-action.git /tmp/ga-verify
    gh attestation verify /tmp/ga-verify/dist/index.js --repo animark-org/github-action
    ```
-   It must report a verified build from `.github/workflows/release.yml` at `refs/tags/v1.1.0`. It is also listed under
-   the repository's **Actions → Attestations** page.
+   It must report a verified build from `.github/workflows/release.yml` at `refs/tags/v<版本>`.
 
-## 3. Marketplace (first listing: the action is not listed yet, see ALIGN_AUDIT §5)
+## 3. Marketplace (manual, on the web)
 
-The Marketplace box exists only in the web release form; `gh release create` and the API cannot set it. So:
-
-1. The organization owner accepts the **GitHub Marketplace Developer Agreement** (shown in the release form the first
-   time).
-2. Decide the name first: the slug derives from `name` in `action.yml` ("Animark Architecture Diff & Lint" gives
-   `animark-architecture-diff-lint`; the `&` is dropped). Changing the name later changes the slug.
-3. The release `v1.1.0` already exists (step 2), so open it → **Edit** → tick **Publish this Action to the GitHub
-   Marketplace**. Pick the primary category (Continuous integration) and a secondary one (Code quality), fix any message
-   the form shows about `action.yml` (name unique, icon and colour valid), then **Update release**.
+1. Open the Release `v<版本>` on GitHub → **Edit** → tick **Publish this Action to the GitHub Marketplace** → **Update
+   release**. This must be done for every release that should appear there; the listing follows the latest one.
+2. First listing only: the organization owner accepts the **GitHub Marketplace Developer Agreement** (shown in the form),
+   and picks a primary category (Continuous integration) and a secondary one (Code quality). Fix any message the form
+   shows about `action.yml` (name unique, icon and colour valid).
+3. The slug derives from `name` in `action.yml` (`Animark Architecture Diff & Lint` gives
+   `animark-architecture-diff-lint`; the `&` is dropped). Changing the name later changes the slug, so decide it first.
 4. Open `https://github.com/marketplace/actions/animark-architecture-diff-lint` and check the title, README and the
-   "Use latest version" snippet (`animark-org/github-action@v1`).
-5. **Later releases**: tick the same box in each new release's form (for a tag-triggered release, edit the release after the
-   workflow created it). The listing follows the latest release; `v1` keeps moving by itself.
+   "Use latest version" snippet (`animark-org/github-action@v<major>`).
 
-## 4. After publishing: check `@v1` in a test repository
+## 4. Check `@v<major>` in a test repository
 
-Use a throw-away public repository with two `.animark` files. Do this from a **branch and pull request**, not `main`.
+Use a throw-away public repository with two `.animark` files, from a **branch and pull request**, not `main`.
 
-- [ ] `.github/workflows/animark.yml` is the README's example, using `animark-org/github-action@v1` (not a SHA).
-- [ ] The repository secret `ANIMARK_API_KEY` is set (an `amk_` key), and the workflow passes it as `api_key`.
-- [ ] PR 1, one diagram modified, one added: the job finishes green, one sticky comment with a Visual Diagram Diff, the
-      annotations on **Files changed**, and `unchecked_count` is `0` in the outputs / log.
-- [ ] `style: true` shows `info` findings (blue, as notices), and **does not** make the job fail even with `fail_on: warning`.
-- [ ] Push a second commit to the PR: the same comment is updated (no second comment).
-- [ ] A diagram with a syntax error: the job fails with an error annotation on the right line; `gate_passed` is `false`.
-- [ ] Remove the secret (or use a wrong key), rerun: the failure message says the key is missing or invalid
-      (`invalid_api_key`: check or generate a new key). Restore the secret.
-- [ ] Optional: temporarily remove `api_key` and rerun many times to see the per-IP rate-limit message pointing to
-      `ANIMARK_API_KEY` (only if the limit is actually reached).
-- [ ] A fork PR (from another account): the job summary has the report, no comment, no crash.
-- [ ] The run log shows the action ran `dist/index.js` of the `v1.1.0` commit; verify with
-      `gh attestation verify` on that commit's `dist/index.js`.
-- [ ] Defaults: with only `files`/`fail_on` set (as in a 1.0.x workflow) the behaviour is the old one: no style findings,
-      no `tools/list` request.
+- [ ] The workflow is the README's example, using `animark-org/github-action@v<major>` (not a SHA).
+- [ ] The secret `ANIMARK_API_KEY` (an `amk_` key) is set and passed as `api_key`.
+- [ ] PR 1, one diagram modified and one added: the job is green, one sticky comment with a Visual Diagram Diff,
+      annotations on **Files changed**, `unchecked_count` is `0`.
+- [ ] `style: true` shows `info` findings and does not fail the job even with `fail_on: warning`.
+- [ ] A second commit on the PR updates the same comment (no second comment).
+- [ ] A diagram with a syntax error fails the job with an error annotation on the right line; `gate_passed` is `false`.
+- [ ] A missing or wrong key fails with the invalid-key message (`invalid_api_key`). Restore the secret afterwards.
+- [ ] A fork PR: the job summary has the report, no comment, no crash.
+- [ ] The run used `dist/index.js` of the `v<版本>` commit (`gh attestation verify` on that file).
+- [ ] Defaults: with only `files` / `fail_on` set, behaviour matches the previous minor version.
 
-If anything fails: do not delete the tag. Fix forward with `v1.1.1` (the workflow moves `v1`). If `v1.1.0` is
-actively harmful, move `v1` back to `v1.0.1` (`git tag -f v1 v1.0.1 && git push -f origin refs/tags/v1`) and fix forward.
+If anything fails: do not delete the tag. Fix forward with the next patch version (the workflow moves the major tag). If
+the release is actively harmful, move the major tag back to the previous good full tag
+(`git tag -f v<major> v<previous> && git push -f origin refs/tags/v<major>`) and fix forward.
 
-## 5. After the release
+## 5. Housekeeping
 
-- Send the `docs/animark-web-16c-suggestions.md` list into the animark-web clean-up pull request.
-- Enable Dependabot for `github-actions` so that the pinned SHAs in the workflows get update pull requests (a
-  `.github/dependabot.yml` is not part of this batch).
+- Keep Dependabot enabled for `github-actions` so that the pinned SHAs in the workflows get update pull requests.
