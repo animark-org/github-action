@@ -1,0 +1,21 @@
+flowchart
+direction TB
+title CI/CD pipeline
+
+node push : Push to main { shape: pill }
+node build : Build image
+node test : Run tests
+node passed : Tests pass? { shape: diamond }
+node staging : Deploy to staging { current: true }
+node approve : Approved? { shape: diamond }
+node prod : Deploy to production { critical: true }
+node notify : Notify the team { shape: pill }
+
+push -> build
+build -> test
+test -> passed
+passed -> staging : Yes { particles: true }
+passed -> notify : No { style: dotted }
+staging -> approve
+approve -> prod : Yes { particles: true }
+approve -> notify : No { style: dotted }

@@ -7,6 +7,13 @@ A GitHub Action that reviews diagrams-as-code (`.animark`, `.amk`) in pull reque
 
 No checkout is needed: files are read through the GitHub API, and no code from the pull request is executed.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/animark-org/github-action/main/assets/readme/hero-dark.png">
+  <img alt="CI/CD pipeline flowchart drawn from an .animark file" src="https://raw.githubusercontent.com/animark-org/github-action/main/assets/readme/hero-light.png" width="420">
+</picture>
+
+*A diagram of the kind the action checks ([source](assets/readme/hero.animark), fictional example).*
+
 ## Usage
 
 `.github/workflows/animark.yml`:
@@ -242,10 +249,10 @@ To reduce the risk, in this order:
 Releases are built by the [release workflow](.github/workflows/release.yml), which attests the build provenance of
 `dist/index.js` (the file the action runs) with [GitHub artifact attestations](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations/using-artifact-attestations-to-establish-provenance-for-builds)
 (SLSA provenance, signed through Sigstore). To check that the file you are running was built from this repository by that
-workflow, fetch the tag you use and verify it with the [GitHub CLI](https://cli.github.com/):
+workflow, fetch the release tag you use (replace `vX.Y.Z`) and verify it with the [GitHub CLI](https://cli.github.com/):
 
 ```bash
-git clone --depth 1 --branch v1.1.1 https://github.com/animark-org/github-action.git
+git clone --depth 1 --branch vX.Y.Z https://github.com/animark-org/github-action.git
 gh attestation verify github-action/dist/index.js --repo animark-org/github-action
 ```
 
